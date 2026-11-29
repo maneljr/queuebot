@@ -71,6 +71,12 @@ O verificador também detecta arquivos privados que tenham sido forçados para o
 4. Use Python 3.12. `.python-version` e `pyproject.toml` já indicam versão/entrypoint.
 5. Defina as variáveis abaixo para **Production** antes de publicar.
 
+O `pyproject.toml` declara as dependências instaladas pelo build Python da Vercel.
+Mantenha seus pins alinhados com `requirements.txt`, usado pelo CLI, Docker e CI.
+Se os logs mostrarem `ModuleNotFoundError: No module named 'fastapi'`, confirme
+que o deploy inclui o manifesto atualizado e faça redeploy sem reutilizar o cache
+de build anterior.
+
 | Variável | Valor |
 |---|---|
 | DATABASE_URL | URI transacional do Supabase, com SSL |
