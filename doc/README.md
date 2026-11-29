@@ -94,7 +94,7 @@ desenvolvimento. Produção usa Supabase/PostgreSQL e um único Daemon.
 ## Verificar
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest -q
+.\.venv\Scripts\python.exe -m unittest discover -s tests -t . -q
 node --check public/assets/app.js
 .\.venv\Scripts\python.exe scripts/check_secrets.py
 ```

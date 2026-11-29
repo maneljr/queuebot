@@ -125,7 +125,7 @@ exatamente uma vez em toda falha distribuída. Não apague o banco para repetir 
 
 ```powershell
 .\.venv\Scripts\python.exe main.py report
-.\.venv\Scripts\python.exe -m unittest -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -t . -v
 ```
 
 O relatório fica em %LOCALAPPDATA%/Queuebot/cli/metrics.csv, com uma linha por rodada:

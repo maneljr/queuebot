@@ -12,7 +12,7 @@ class PublicationTests(unittest.TestCase):
                 self.assertTrue(private_path(path))
 
     def test_source_templates_tests_and_migrations_stay_public(self):
-        for path in ('.env.example', '.env.cloud.example', 'cloud/api.py', 'test_cloud.py',
+        for path in ('.env.example', '.env.cloud.example', 'cloud/api.py', 'tests/test_cloud.py',
                      'requirements.txt', 'doc/SECRETS.md', 'doc/DEPLOY.md',
                      'supabase/migrations/20261129105856_queuebot_initial_schema.sql'):
             with self.subTest(path=path):
