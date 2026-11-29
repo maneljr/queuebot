@@ -1,0 +1,381 @@
+"""Daemon continuo. Nunca execute este modulo como uma Vercel Function."""
+import asyncio
+import base64
+import io
+import signal
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import qrcode
+from sqlalchemy import text
+from telethon import TelegramClient, errors, types, utils
+from telethon.sessions import StringSession
+
+from core import text_allowed
+from .database import Database
+from .runner import RoundRunner
+from .settings import Settings
+
+
+def qr_image(url):
+    output = io.BytesIO()
+    qrcode.make(url).save(output, format='PNG')
+    return 'data:image/png;base64,' + base64.b64encode(output.getvalue()).decode()
+
+
+def friendly_error(exc):
+    messages = {
+        'PhoneNumberInvalidError': 'Número inválido. Inclua o código do país, por exemplo +55.',
+        'PhoneCodeInvalidError': 'Código incorreto. Confira a mensagem do Telegram.',
+        'PhoneCodeExpiredError': 'O código expirou. Solicite outro código.',
+        'PasswordHashInvalidError': 'Senha de duas etapas incorreta. Tente novamente.',
+        'SessionRevokedError': 'A conexão foi revogada no Telegram. Conecte a conta novamente.',
+        'AuthKeyUnregisteredError': 'Sua conexão expirou. Conecte o Telegram novamente.',
+        'ApiIdInvalidError': 'O serviço precisa revisar as credenciais da aplicação Telegram.',
+        'FloodWaitError': 'O Telegram pediu uma pausa. Aguarde antes de tentar novamente.',
+        'TimeoutError': 'O Telegram demorou a responder. Tente novamente.',
+    }
+    if type(exc).__name__ in messages:
+        return messages[type(exc).__name__]
+    if isinstance(exc, ValueError):
+        return str(exc)  # Somente mensagens de dominio produzidas por este modulo.
+    return 'Não foi possível concluir. Confira sua conexão ou tente novamente em alguns instantes.'
+
+
+class Account:
+    def __init__(self, user_id, db, settings):
+        self.user_id, self.db, self.settings = user_id, db, settings
+        self.lock = asyncio.Lock()
+        self.client = None
+        self.qr_task = None
+        self.qr = None
+        self.phone = None
+        self.code_hash = None
+        self.me = None
+        self.runner = None
+
+    async def state(self, status, **values):
+        await asyncio.to_thread(self.db.save_account, self.user_id, state={'status': status, **values})
+
+    async def ensure_client(self):
+        if self.client is None:
+            account = await asyncio.to_thread(self.db.account, self.user_id)
+            session = self.db.unseal(account['session_cipher']) or ''
+            self.client = TelegramClient(StringSession(session), self.settings.api_id,
+                self.settings.api_hash, request_retries=2, connection_retries=0,
+                auto_reconnect=False, flood_sleep_threshold=0, sequential_updates=True,
+                raise_last_call_error=True, device_model='Queuebot', app_version='2.0')
+        if not self.client.is_connected():
+            await asyncio.wait_for(self.client.connect(), 15)
+        return self.client
+
+    async def authorized(self):
+        self.me = await self.client.get_me()
+        if not self.me or self.me.bot:
+            raise ValueError('Conecte uma conta pessoal do Telegram, não uma conta de bot.')
+        self.client._request_retries = 0  # Telethon 1.45.0: sem retry de RPC em rodadas.
+        await asyncio.to_thread(self.db.save_account, self.user_id,
+            state={'status': 'connected', 'name': self.me.first_name or 'Conta conectada'},
+            session=StringSession.save(self.client.session))
+
+    async def require_authorized(self):
+        await self.ensure_client()
+        if not await self.client.is_user_authorized():
+            await self.state('disconnected')
+            raise ValueError('Conecte sua conta do Telegram para continuar.')
+        if self.me is None:
+            await self.authorized()
+
+    async def cancel_qr(self):
+        if self.qr_task and not self.qr_task.done():
+            self.qr_task.cancel()
+            try:
+                await self.qr_task
+            except asyncio.CancelledError:
+                pass
+        self.qr_task, self.qr = None, None
+
+    async def wait_qr(self, qr):
+        try:
+            await qr.wait(timeout=35)
+            async with self.lock:
+                if self.qr is qr:
+                    await self.authorized()
+        except errors.SessionPasswordNeededError:
+            async with self.lock:
+                if self.qr is qr:
+                    await self.state('password_required')
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            async with self.lock:
+                if self.qr is qr:
+                    await self.state('qr_expired')
+
+    async def execute(self, kind, payload):
+        async with self.lock:
+            if kind == 'qr':
+                await self.ensure_client()
+                if await self.client.is_user_authorized():
+                    await self.authorized()
+                    return {}
+                await self.cancel_qr()
+                self.client._request_retries = 2
+                self.qr = await self.client.qr_login()
+                image = await asyncio.to_thread(qr_image, self.qr.url)
+                await self.state('qr_ready', qr_image=image, expires_at=self.qr.expires.timestamp())
+                self.qr_task = asyncio.create_task(self.wait_qr(self.qr))
+                return {}
+            if kind == 'phone':
+                await self.ensure_client()
+                if await self.client.is_user_authorized():
+                    await self.authorized()
+                    return {}
+                await self.cancel_qr()
+                self.client._request_retries = 2
+                sent = await self.client.send_code_request(payload['phone'])
+                self.phone, self.code_hash = payload['phone'], sent.phone_code_hash
+                await self.state('code_required')
+                return {}
+            if kind == 'code':
+                if not self.client or not self.phone or not self.code_hash:
+                    raise ValueError('Solicite um novo código para continuar.')
+                try:
+                    await self.client.sign_in(phone=self.phone, code=payload['code'],
+                                              phone_code_hash=self.code_hash)
+                except errors.SessionPasswordNeededError:
+                    await self.state('password_required')
+                    return {}
+                await self.authorized()
+                self.phone, self.code_hash = None, None
+                return {}
+            if kind == 'password':
+                if not self.client:
+                    raise ValueError('Inicie a conexão com o Telegram novamente.')
+                await self.client.sign_in(password=payload['password'])
+                await self.authorized()
+                self.phone, self.code_hash = None, None
+                return {}
+            if kind == 'reconnect':
+                await self.require_authorized()
+                await self.authorized()
+                return {}
+            if kind == 'disconnect':
+                await self.disconnect(revoke=True)
+                return {}
+            if kind == 'stop':
+                if self.runner:
+                    await self.runner.stop()
+                return {}
+            await self.require_authorized()
+            if kind == 'groups':
+                result = []
+                async for dialog in self.client.iter_dialogs():
+                    entity = dialog.entity
+                    if isinstance(entity, types.Channel) and entity.megagroup and not entity.left:
+                        admin = bool(entity.creator or entity.admin_rights)
+                        result.append({'id': utils.get_peer_id(entity), 'name': dialog.name,
+                                       'can_arm': not admin,
+                                       'reason': 'Sua conta administra este grupo.' if admin else ''})
+                return {'groups': sorted(result, key=lambda group: group['name'].casefold())}
+            if kind == 'arm':
+                if self.runner:
+                    if not self.runner.terminal:
+                        raise ValueError('Você já tem um envio preparado. Cancele antes de preparar outro.')
+                    await self.runner.save_terminal()
+                    if not self.runner.saved:
+                        raise ValueError('O resultado anterior ainda não foi salvo. Aguarde antes de preparar outro envio.')
+                try:
+                    entity = await self.client.get_entity(payload['group_id'])
+                except (ValueError, TypeError):
+                    raise ValueError('Atualize a lista e selecione um grupo disponível.') from None
+                if not isinstance(entity, types.Channel) or not entity.megagroup or entity.left:
+                    raise ValueError('Selecione um grupo em que sua conta participa.')
+                try:
+                    text_allowed(entity)
+                except ValueError:
+                    raise ValueError('Use uma conta participante, sem administração neste grupo.') from None
+                peer = await self.client.get_input_entity(entity)
+                round_id = await asyncio.to_thread(self.db.reserve_round, self.user_id,
+                    payload['group_id'], entity.title, payload['message'], payload['send'], payload['seconds'])
+                self.runner = RoundRunner(self.client, self.db, round_id, peer, entity.id, self.me.id,
+                                          payload['message'], payload['send'], payload['seconds'])
+                await self.runner.start()
+                return {'round_id': round_id}
+            raise ValueError('Ação não disponível.')
+
+    async def disconnect(self, revoke=False):
+        await self.cancel_qr()
+        if self.runner:
+            await self.runner.stop('cancelled' if revoke else 'interrupted')
+            if self.runner.task:
+                await asyncio.gather(self.runner.task, return_exceptions=True)
+        if revoke:
+            await self.ensure_client()
+            if await self.client.is_user_authorized():
+                await self.client.log_out()
+            await asyncio.to_thread(self.db.save_account, self.user_id,
+                                   state={'status': 'disconnected'}, clear_session=True)
+        if self.client:
+            await self.client.disconnect()
+        self.client, self.me, self.phone, self.code_hash = None, None, None, None
+
+
+@contextmanager
+def singleton(db):
+    if db.engine.dialect.name == 'postgresql':
+        # Advisory lock exige conexao direta ou Supavisor em modo SESSAO (porta 5432).
+        if db.engine.url.port == 6543:
+            raise ValueError('WORKER_DATABASE_URL deve usar pooler de sessao (5432), nao transacional (6543).')
+        connection = db.engine.connect().execution_options(isolation_level='AUTOCOMMIT')
+        locked = False
+        try:
+            locked = connection.scalar(text('SELECT pg_try_advisory_lock(718402613)'))
+            if not locked:
+                raise RuntimeError('Outro worker esta ativo. Aguarde encerrar antes de iniciar esta instancia.')
+            yield connection
+        finally:
+            try:
+                if locked:
+                    connection.execute(text('SELECT pg_advisory_unlock(718402613)'))
+            except Exception:
+                pass
+            connection.close()
+    else:
+        # Exclusao local, inclusive no Windows. SQLite so e usado no desenvolvimento.
+        path = Path(db.engine.url.database).resolve().with_suffix('.worker.lock')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('a+b') as handle:
+            handle.seek(0)
+            if not handle.read(1):
+                handle.write(b'0')
+                handle.flush()
+            handle.seek(0)
+            import os
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                yield None
+            finally:
+                if os.name == 'nt':
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+class Worker:
+    def __init__(self, settings, db):
+        self.settings, self.db = settings, db
+        self.accounts = {}
+        self.stopping = asyncio.Event()
+        self.tasks = set()
+        self.lease = None
+
+    async def process(self, command):
+        try:
+            user = await asyncio.to_thread(self.db.user, command['user_id'])
+            if not user or user['disabled']:
+                raise ValueError('Acesso revogado.')
+            account = self.accounts.setdefault(command['user_id'], Account(command['user_id'], self.db, self.settings))
+            result = await account.execute(command['kind'], command['payload'])
+            await asyncio.to_thread(self.db.finish_command, command['id'], result=result)
+        except Exception as exc:
+            # Nunca imprimir payload, telefone, senha, token ou sessao nos logs.
+            error = friendly_error(exc)
+            try:
+                await asyncio.to_thread(self.db.finish_command, command['id'], error=error)
+            except Exception:
+                print('Falha ao registrar comando; nao sera repetido automaticamente.', flush=True)
+        finally:
+            command.pop('payload', None)
+
+    async def housekeeping(self):
+        for user_id, account in list(self.accounts.items()):
+            user = await asyncio.to_thread(self.db.user, user_id)
+            if not user or user['disabled']:
+                async with account.lock:
+                    try:
+                        await account.disconnect(revoke=True)
+                    except Exception:
+                        if account.client:
+                            await account.client.disconnect()
+                self.accounts.pop(user_id, None)
+            elif account.runner and account.runner.terminal:
+                await account.runner.save_terminal()
+
+    async def run(self):
+        if not self.settings.api_id or not self.settings.api_hash:
+            raise ValueError('Configure TELEGRAM_API_ID e TELEGRAM_API_HASH no Daemon.')
+        await asyncio.to_thread(self.db.initialize)
+        await asyncio.to_thread(self.db.bootstrap, self.settings.bootstrap_code)
+        await asyncio.to_thread(self.db.recover)
+        print('Queuebot worker iniciado. Rodadas interrompidas nao serao rearmadas.', flush=True)
+        next_pulse, next_maintenance = 0, 0
+        try:
+            while not self.stopping.is_set():
+                try:
+                    now = time.monotonic()
+                    if now >= next_pulse:
+                        if self.lease is not None:
+                            try:
+                                await asyncio.to_thread(self.lease.execute, text('SELECT 1'))
+                            except Exception:
+                                self.stopping.set()
+                                raise RuntimeError('Conexao do lock perdida; encerrando o worker.') from None
+                        await asyncio.to_thread(self.db.pulse)
+                        next_pulse = now + 3
+                    if now >= next_maintenance:
+                        await asyncio.to_thread(self.db.maintenance)
+                        await self.housekeeping()
+                        next_maintenance = now + 3
+                    if len(self.tasks) < 16:
+                        command = await asyncio.to_thread(self.db.claim)
+                        if command:
+                            task = asyncio.create_task(self.process(command))
+                            self.tasks.add(task)
+                            task.add_done_callback(self.tasks.discard)
+                    await asyncio.wait_for(self.stopping.wait(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    pass
+                except Exception:
+                    # Falha do banco interrompe somente o controle. O hot path fica em memoria.
+                    print('Controle temporariamente indisponivel. Verifique conexao ao banco.', flush=True)
+                    try:
+                        await asyncio.wait_for(self.stopping.wait(), timeout=3)
+                    except asyncio.TimeoutError:
+                        pass
+        finally:
+            # Aguarda comandos em andamento antes de fechar clientes; nunca rearma rodadas.
+            if self.tasks:
+                _, pending = await asyncio.wait(self.tasks, timeout=15)
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+            await asyncio.gather(*(asyncio.wait_for(account.disconnect(), 35)
+                                   for account in self.accounts.values()), return_exceptions=True)
+
+
+async def main():
+    settings = Settings.load(worker=True)
+    db = Database(settings.database_url, settings.encryption_key)
+    with singleton(db) as lease:
+        worker = Worker(settings, db)
+        worker.lease = lease
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, worker.stopping.set)
+            except NotImplementedError:
+                signal.signal(sig, lambda *_: loop.call_soon_threadsafe(worker.stopping.set))
+        await worker.run()
+    db.engine.dispose()
+
+
+if __name__ == '__main__':
+    asyncio.run(main())

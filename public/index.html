@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#14213d">
+  <meta name="description" content="Prepare uma mensagem e acompanhe a abertura do seu grupo no Telegram.">
+  <title>Queuebot — Seu envio preparado</title>
+  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Ir para o conteúdo</a>
+<div class="shell">
+  <aside class="rail">
+    <a class="brand" href="/" aria-label="Queuebot, início"><img src="/assets/logo.svg" alt="" width="34" height="34"><span>queuebot<span class="brand-dot">.</span></span></a>
+    <div class="rail-content">
+      <p class="rail-title">Uma mensagem.<br>No momento da abertura.</p>
+      <p class="rail-copy">Prepare seu envio uma vez.<br>O Queuebot acompanha o grupo.</p>
+      <nav aria-label="Navegação"><a href="#prepare" class="nav-link"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 5 16 7-16 7 3-7-3-7Zm3 7h13"/></svg>Preparar envio</a><a href="#history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2 6M4 5v6h6m2-4v5l3 2"/></svg>Histórico</a></nav>
+    </div>
+    <div class="rail-bottom"><span class="rail-mark" aria-hidden="true"></span><p>Seu grupo. Sua mensagem.<br><span>Você decide quando preparar.</span></p></div>
+  </aside>
+  <main id="main">
+    <header class="topbar"><span id="pageLabel">Seu envio preparado</span><div class="top-actions"><span id="serviceBadge" class="service-badge" hidden><i></i><span>Verificando conexão</span></span><button id="logout" class="text-button" hidden>Sair do painel</button></div></header>
+    <div id="notice" class="notice" role="alert" hidden></div>
+
+    <section id="accessView" class="access-layout">
+      <div class="intro"><h1>Pronto para a<br>próxima abertura.</h1><p>Conecte seu Telegram, escolha o grupo e deixe uma mensagem preparada. Quando o envio for liberado, o Queuebot cuida do resto.</p><ol class="intro-steps"><li><span>1</span>Conecte sua conta</li><li><span>2</span>Prepare sua mensagem</li><li><span>3</span>Aguarde a abertura</li></ol><p class="honesty">Um envio por preparo. Sem promessa de primeiro lugar.</p></div>
+      <div class="access-form-wrap"><div class="access-symbol" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M10 14h28M10 24h20M10 34h12"/><circle cx="38" cy="34" r="6"/></svg></div><h2>Entre com seu convite</h2><p>Use o link ou código que você recebeu de quem te convidou.</p><form id="accessForm"><label for="inviteCode">Código de acesso</label><input id="inviteCode" name="inviteCode" type="password" autocomplete="off" placeholder="Cole seu código aqui" required minlength="20" maxlength="256"><button class="primary" type="submit">Entrar no Queuebot</button></form><p class="form-note">Acesso individual. Não compartilhe seu convite com outras pessoas.</p></div>
+    </section>
+
+    <div id="memberView" hidden>
+      <div class="page-heading"><div><h1 id="greeting">Vamos preparar seu envio.</h1><p>Configure uma vez. Acompanhe tudo por aqui.</p></div><span id="accountName" class="account-name" hidden></span></div>
+
+      <section id="connectView" class="connect-layout" hidden>
+        <div><h2>Conecte seu Telegram</h2><p class="lead">Autorize sua própria conta para enviar a mensagem em seu nome.</p><div class="connection-options"><button id="showQr" class="primary">Conectar por QR Code</button><button id="showPhone" class="secondary">Usar meu telefone</button><button id="reconnect" class="secondary" hidden>Retomar conexão</button></div><details class="privacy"><summary>O que estou autorizando?</summary><p>Você autoriza uma nova sessão da sua conta do Telegram no servidor do Queuebot. Essa sessão tem acesso à conta; não é uma permissão restrita a um único grupo. O Queuebot a utiliza para acompanhar o grupo escolhido e enviar sua mensagem.</p><p>Você pode desconectar pelo painel ou revogar a sessão em <strong>Telegram → Configurações → Dispositivos</strong>. Senhas e códigos são usados apenas durante a autenticação.</p></details></div>
+        <div class="login-area"><div id="loginIdle" class="login-idle"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="m10 29 44-17-10 41-16-14-8 8 2-14 23-14-17 20"/></svg><p>Seu Telegram começa aqui.</p><span>Escolha como prefere conectar.</span></div><div id="qrArea" hidden><img id="qrImage" alt="QR Code para conectar sua conta Telegram" width="220" height="220"><p>Abra o Telegram no celular e vá em<br><strong>Configurações → Dispositivos → Conectar dispositivo</strong>.</p><button id="refreshQr" class="text-button" hidden>Gerar novo QR Code</button></div><form id="phoneForm" hidden><h3>Qual é seu telefone?</h3><label for="phone">Número com código do país</label><input id="phone" type="tel" autocomplete="tel" value="+55 " placeholder="+55 31 99999-9999" required><button class="primary" type="submit">Receber código</button><p class="form-note">O Telegram define se o código chega pelo aplicativo ou por outro método disponível.</p></form><form id="codeForm" hidden><h3>Confira seu Telegram</h3><label for="loginCode">Código de confirmação</label><input id="loginCode" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{4,8}" maxlength="8" required><button class="primary" type="submit">Confirmar código</button></form><form id="passwordForm" hidden><h3>Sua conta tem duas etapas</h3><label for="twoFactor">Senha de verificação em duas etapas</label><input id="twoFactor" type="password" autocomplete="current-password" maxlength="256" required><button class="primary" type="submit">Conectar conta</button><p class="form-note">Essa é a senha definida por você no Telegram. Ela não fica salva no Queuebot.</p></form><p id="loginStatus" class="login-status" role="status" aria-live="polite"></p></div>
+      </section>
+
+      <section id="prepare" class="prepare-layout" hidden>
+        <div class="configuration"><div class="section-heading"><h2>Prepare sua mensagem</h2><button id="refreshGroups" class="text-button">Atualizar grupos</button></div><form id="prepareForm"><label for="group">Em qual grupo?</label><div class="select-wrap"><select id="group" required><option value="">Carregando seus grupos…</option></select></div><p id="groupHint" class="field-note">Escolha pelo nome. Nenhum ID é necessário.</p><label for="message">O que você quer enviar?</label><textarea id="message" rows="4" maxlength="4096" placeholder="Digite seu nome ou a mensagem combinada no grupo" required></textarea><div class="field-meta"><span>Enviada uma única vez quando o grupo liberar.</span><span id="charCount">0 / 4096</span></div><label for="duration">Por quanto tempo aguardar?</label><div class="select-wrap"><select id="duration"><option value="600">10 minutos</option><option value="1800">30 minutos</option><option value="3600" selected>1 hora</option><option value="7200">2 horas</option><option value="21600">6 horas</option></select></div><label class="check-row" for="simulate"><input id="simulate" type="checkbox"><span>Apenas simular, sem enviar mensagem</span></label><button id="armButton" class="primary prepare-button" type="submit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 5 16 7-16 7 3-7-3-7Zm3 7h13"/></svg><span>Preparar envio</span></button></form></div>
+        <div class="live-state"><div class="state-illustration" aria-hidden="true"><span></span><span></span><span></span></div><p id="roundStatus" class="state-title" role="status" aria-live="polite">Tudo pronto para começar</p><p id="roundExplanation" class="state-description">Escolha o grupo e prepare uma mensagem. Você pode fechar esta página depois de confirmar o preparo.</p><p id="expires" class="expires" hidden></p><blockquote class="message-preview"><span>Prévia da mensagem</span><p id="messagePreview">Sua mensagem aparecerá aqui.</p></blockquote><button id="stopButton" class="danger-button" hidden>Cancelar envio preparado</button><p class="state-footnote">Se o grupo estiver aberto ao preparar, o envio aguardará um novo bloqueio e uma nova liberação.</p></div>
+      </section>
+
+      <section id="history" class="history-section"><div class="section-heading"><h2>Seus últimos envios</h2><button id="refreshHistory" class="text-button">Atualizar</button></div><div id="historyEmpty" class="empty-history"><p>Seu primeiro envio começa com uma mensagem preparada.</p><span>Os resultados aparecerão aqui, incluindo simulações e janelas encerradas.</span></div><div id="historyWrap" class="table-scroll" hidden><table><thead><tr><th>Grupo e horário</th><th>Resultado</th><th>Tempo até enviar</th></tr></thead><tbody id="historyBody"></tbody></table></div></section>
+
+      <details id="inviteSection" class="invite-section" hidden><summary>Convidar pessoas</summary><p>Cada pessoa recebe um acesso próprio e conecta a própria conta.</p><form id="inviteForm" class="invite-form"><div><label for="friendName">Nome de quem você vai convidar</label><input id="friendName" maxlength="80" placeholder="Nome da pessoa" required></div><button class="secondary" type="submit">Criar convite</button></form><div id="inviteResult" class="invite-result" hidden><label for="inviteUrl">Copie e envie este link. Ele só é exibido agora.</label><div><input id="inviteUrl" type="url" readonly><button id="copyInvite" class="secondary" type="button">Copiar link</button></div></div><ul id="inviteList" class="invite-list"></ul></details>
+      <footer class="member-footer"><span>Queuebot · Um preparo, um envio.</span><button id="disconnect" class="text-button" hidden>Desconectar Telegram</button></footer>
+    </div>
+    <p id="busyStatus" class="busy-status" role="status" aria-live="polite" hidden>Processando sua solicitação…</p>
+  </main>
+</div>
+</body>
+</html>

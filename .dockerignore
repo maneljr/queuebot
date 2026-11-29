@@ -1,0 +1,10 @@
+*
+!requirements.txt
+!cloud/
+!cloud/**
+!core.py
+!permissions.py
+!local_config.py
+!Dockerfile.worker
+**/__pycache__
+**/*.pyc

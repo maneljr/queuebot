@@ -1,0 +1,39 @@
+import argparse
+import secrets
+from pathlib import Path
+
+from cryptography.fernet import Fernet
+
+from .database import Database
+from .settings import Settings
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Configuração do Queuebot (não conecta ao Telegram).')
+    parser.add_argument('command', choices=['generate-key', 'generate-invite', 'init', 'check', 'invite'])
+    parser.add_argument('--name', default='Amigo')
+    args = parser.parse_args()
+    if args.command == 'generate-key':
+        print(Fernet.generate_key().decode())
+        return
+    if args.command == 'generate-invite':
+        print(secrets.token_urlsafe(32))
+        return
+    settings = Settings.load(worker=True)
+    db = Database(settings.database_url, settings.encryption_key)
+    try:
+        if args.command == 'init':
+            db.initialize()
+            db.bootstrap(settings.bootstrap_code)
+            print('Tabelas inicializadas com RLS. Nenhuma sessão foi conectada.')
+        elif args.command == 'check':
+            print('Configuração válida. Worker online: ' + str(db.worker_online()))
+        elif args.command == 'invite':
+            result = db.invite(args.name)
+            print(settings.app_url + '/#invite=' + result['code'])
+    finally:
+        db.engine.dispose()
+
+
+if __name__ == '__main__':
+    main()

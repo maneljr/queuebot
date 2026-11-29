@@ -1,0 +1,223 @@
+import asyncio
+import os
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import SQLAlchemyError
+
+from .database import Database
+from .settings import ROOT, Settings
+
+COOKIE = 'queuebot_access'
+
+
+class AccessIn(BaseModel):
+    code: str = Field(min_length=20, max_length=256)
+
+
+class InviteIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class CommandIn(BaseModel):
+    kind: Literal['qr', 'phone', 'code', 'password', 'groups', 'arm', 'stop', 'disconnect', 'reconnect']
+    data: dict = Field(default_factory=dict)
+
+
+class PhoneIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    phone: str = Field(pattern=r'^\+[1-9][0-9]{7,14}$')
+
+
+class CodeIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    code: str = Field(pattern=r'^[0-9]{4,8}$')
+
+
+class PasswordIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    password: str = Field(min_length=1, max_length=256)
+
+
+class ArmIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    group_id: int = Field(lt=0)
+    message: str = Field(min_length=1, max_length=4096)
+    seconds: int = Field(default=3600, ge=60, le=21600)
+    send: bool = True
+
+
+def validate_command(command):
+    models = {'phone': PhoneIn, 'code': CodeIn, 'password': PasswordIn, 'arm': ArmIn}
+    if command.kind in models:
+        try:
+            result = models[command.kind].model_validate(command.data).model_dump()
+        except Exception:
+            raise HTTPException(422, 'Revise os campos e tente novamente.') from None
+        if command.kind == 'arm' and not result['message'].strip():
+            raise HTTPException(422, 'Digite a mensagem que será enviada.')
+        return result
+    if command.data:
+        raise HTTPException(422, 'Esta ação não recebe campos adicionais.')
+    return {}
+
+
+@lru_cache(maxsize=1)
+def runtime():
+    settings = Settings.load()
+    return settings, Database(settings.database_url, settings.encryption_key)
+
+
+def create_app(settings=None, database=None):
+    app = FastAPI(title='Queuebot', docs_url=None, redoc_url=None, openapi_url=None)
+
+    def environment():
+        try:
+            return (settings, database) if settings and database else runtime()
+        except (ValueError, TypeError):
+            raise HTTPException(503, 'O serviço ainda está sendo configurado. Tente novamente mais tarde.') from None
+
+    async def current_user(request: Request):
+        _, db = environment()
+        user = await asyncio.to_thread(db.authenticate, request.cookies.get(COOKIE, ''))
+        if not user:
+            raise HTTPException(401, 'Entre com seu convite para continuar.')
+        return user
+
+    async def administrator(user=Depends(current_user)):
+        if not user['is_admin']:
+            raise HTTPException(403, 'Apenas o administrador pode gerenciar convites.')
+        return user
+
+    @app.middleware('http')
+    async def boundaries(request, call_next):
+        if request.url.path.startswith('/api/') and request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            # Header nao simples impede formularios e fetch cross-site sem preflight.
+            if request.headers.get('x-queuebot-action') != '1':
+                return JSONResponse({'detail': 'Solicitação não autorizada.'}, status_code=403)
+            try:
+                config, _ = environment()
+            except HTTPException as exc:
+                return JSONResponse({'detail': exc.detail}, status_code=exc.status_code)
+            origin = request.headers.get('origin')
+            if origin and origin.rstrip('/') != config.app_url:
+                return JSONResponse({'detail': 'Origem não autorizada.'}, status_code=403)
+            if int(request.headers.get('content-length', '0') or '0') > 20000:
+                return JSONResponse({'detail': 'Solicitação muito grande.'}, status_code=413)
+        response = await call_next(request)
+        if request.url.path.startswith('/api/'):
+            response.headers['Cache-Control'] = 'no-store, private'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Referrer-Policy'] = 'no-referrer'
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(request, exc):
+        # Erros de validacao padrao podem incluir senha/codigo no campo input.
+        return JSONResponse({'detail': 'Revise os campos e tente novamente.'}, status_code=422)
+
+    @app.exception_handler(SQLAlchemyError)
+    async def unavailable(request, exc):
+        return JSONResponse({'detail': 'O serviço está temporariamente indisponível. Tente novamente.'}, status_code=503)
+
+    @app.get('/api/health')
+    async def health():
+        _, db = environment()
+        return {'ok': True, 'worker_online': await asyncio.to_thread(db.worker_online)}
+
+    @app.post('/api/access')
+    async def access(payload: AccessIn, request: Request, response: Response):
+        config, db = environment()
+        ip = request.client.host if request.client else 'unknown'
+        if not await asyncio.to_thread(db.rate_limit, 'access:' + ip, 10):
+            raise HTTPException(429, 'Muitas tentativas. Aguarde um minuto.')
+        token = await asyncio.to_thread(db.access, payload.code.strip())
+        if not token:
+            raise HTTPException(401, 'Convite inválido ou revogado. Peça um novo ao administrador.')
+        response.set_cookie(COOKIE, token, max_age=7 * 86400, secure=config.production,
+                            httponly=True, samesite='lax', path='/')
+        return {'ok': True}
+
+    @app.post('/api/logout')
+    async def logout(request: Request, response: Response, user=Depends(current_user)):
+        _, db = environment()
+        await asyncio.to_thread(db.logout, request.cookies.get(COOKIE, ''))
+        response.delete_cookie(COOKIE, path='/')
+        return {'ok': True}
+
+    @app.get('/api/state')
+    async def state(user=Depends(current_user)):
+        _, db = environment()
+        account, history, online = await asyncio.gather(
+            asyncio.to_thread(db.account, user['id']),
+            asyncio.to_thread(db.history, user['id']),
+            asyncio.to_thread(db.worker_online))
+        status = db.unseal(account['state_cipher']) or {'status': 'disconnected'}
+        # Um QR so e utilizavel no processo atual; nao mostre login antigo com worker offline.
+        if not online:
+            status = {'status': 'service_offline'}
+        return {'user': {'id': user['id'], 'name': user['name'], 'is_admin': user['is_admin']},
+                'has_session': bool(account['session_cipher']),
+                'telegram': status, 'rounds': history, 'worker_online': online}
+
+    @app.post('/api/commands', status_code=202)
+    async def command(payload: CommandIn, user=Depends(current_user)):
+        _, db = environment()
+        if not await asyncio.to_thread(db.worker_online):
+            raise HTTPException(503, 'O serviço de envio está offline. Aguarde a reconexão antes de preparar.')
+        if not await asyncio.to_thread(db.rate_limit, 'actions:' + user['id'], 30):
+            raise HTTPException(429, 'Muitas solicitações. Aguarde um minuto.')
+        data = validate_command(payload)
+        try:
+            command_id = await asyncio.to_thread(db.enqueue, user['id'], payload.kind, data)
+        except ValueError:
+            raise HTTPException(409, 'Aguarde a solicitação atual terminar.') from None
+        return {'id': command_id}
+
+    @app.get('/api/commands/{command_id}')
+    async def command_result(command_id: str, user=Depends(current_user)):
+        _, db = environment()
+        result = await asyncio.to_thread(db.command, command_id, user['id'])
+        if not result:
+            raise HTTPException(404, 'Solicitação não encontrada.')
+        return result
+
+    @app.get('/api/invites')
+    async def invites(user=Depends(administrator)):
+        _, db = environment()
+        return await asyncio.to_thread(db.list_users)
+
+    @app.post('/api/invites')
+    async def invite(payload: InviteIn, user=Depends(administrator)):
+        config, db = environment()
+        if not payload.name.strip():
+            raise HTTPException(422, 'Digite o nome da pessoa convidada.')
+        if not await asyncio.to_thread(db.rate_limit, 'invite:' + user['id'], 10):
+            raise HTTPException(429, 'Aguarde um minuto para criar mais convites.')
+        result = await asyncio.to_thread(db.invite, payload.name.strip())
+        return {'id': result['id'], 'name': result['name'],
+                'url': config.app_url + '/#invite=' + result['code']}
+
+    @app.delete('/api/invites/{user_id}')
+    async def revoke(user_id: str, user=Depends(administrator)):
+        _, db = environment()
+        if user_id == user['id']:
+            raise HTTPException(409, 'Você não pode revogar o próprio acesso.')
+        await asyncio.to_thread(db.revoke, user_id)
+        return {'ok': True}
+
+    public = ROOT / 'public'
+    if public.is_dir() and not os.getenv('VERCEL'):
+        app.mount('/assets', StaticFiles(directory=public / 'assets'), name='assets')
+
+        @app.get('/')
+        async def home():
+            return FileResponse(public / 'index.html')
+
+    return app
