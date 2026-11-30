@@ -22,10 +22,10 @@ class CustomerTests(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.key = Fernet.generate_key().decode()
         self.url = 'sqlite:///' + (Path(self.folder.name)/'test.sqlite3').as_posix()
-        self.db = Database(self.url, self.key)
+        self.db = Database(self.url, self.key, signup_credits=0)
         self.db.initialize()
         self.db.pulse()
-        self.settings = Settings(self.url, self.key)
+        self.settings = Settings(self.url, self.key, signup_credits=0)
         self.client = TestClient(create_app(self.settings, self.db))
         self.headers = {'X-Queuebot-Action':'1', 'Origin':'http://localhost:8000'}
 
@@ -190,6 +190,60 @@ class CustomerTests(unittest.TestCase):
         with self.assertRaises(IntegrityError):
             with self.db.engine.begin() as c:
                 c.execute(update(customers).where(customers.c.user_id==user_id).values(credits_available=-1))
+
+    def test_new_customer_gets_fifteen_welcome_credits_with_audit_event(self):
+        self.db.signup_credits = 15
+        user_id, _ = self.register()
+        self.assertEqual(self.db.customer(user_id)['credits_available'], 15)
+        self.assertEqual(self.db.customer(user_id)['credits_reserved'], 0)
+        with self.db.engine.connect() as c:
+            event = c.execute(select(credit_events).where(credit_events.c.kind == 'welcome')).mappings().one()
+            self.assertEqual(event['available_delta'], 15)
+            self.assertEqual(event['reference'], 'welcome:77')
+
+    def test_repeat_login_cannot_renew_welcome_bonus(self):
+        self.db.signup_credits = 15
+        user_id, _ = self.register()
+        round_id = self.reserve(user_id)
+        self.db.update_round(round_id, status='confirmed')
+        self.db.signup_credits = 30
+        again, _ = self.register()
+        self.assertEqual(again, user_id)
+        self.assertEqual(self.db.customer(user_id)['credits_available'], 14)
+
+    def test_existing_zero_balance_customer_does_not_get_retroactive_bonus(self):
+        user_id, _ = self.register()
+        self.db.signup_credits = 15
+        self.register()
+        self.assertEqual(self.db.customer(user_id)['credits_available'], 0)
+
+    def test_concurrent_registration_grants_only_one_welcome_bonus(self):
+        self.db.signup_credits = 15
+        def signup(_):
+            with self.db.engine.begin() as c:
+                user_id, _ = self.db._register_telegram(c, 99, 'Cliente de teste')
+                return user_id
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            ids = list(pool.map(signup, range(4)))
+        self.assertEqual(len(set(ids)), 1)
+        self.assertEqual(self.db.customer(ids[0])['credits_available'], 15)
+        with self.db.engine.connect() as c:
+            self.assertEqual(c.scalar(select(func.count()).select_from(credit_events).where(credit_events.c.kind == 'welcome')), 1)
+
+    def test_legacy_first_binding_gets_welcome_bonus_only_once(self):
+        self.db.signup_credits = 15
+        invitation = self.db.invite('Cliente anterior')
+        self.db.bind_telegram(invitation['id'], 55)
+        self.db.bind_telegram(invitation['id'], 55)
+        self.assertEqual(self.db.customer(invitation['id'])['credits_available'], 15)
+
+    def test_public_signup_offer_matches_configuration_without_exposing_secrets(self):
+        from dataclasses import replace
+        with TestClient(create_app(replace(self.settings, signup_credits=15), self.db)) as client:
+            response = client.get('/api/signup')
+            self.assertEqual(response.json(), {'trial_credits': 15})
+            self.assertIn('no-store', response.headers['cache-control'])
+
 
 
 class LoginWorkerTests(unittest.IsolatedAsyncioTestCase):

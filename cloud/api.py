@@ -76,7 +76,7 @@ def validate_command(command):
 @lru_cache(maxsize=1)
 def runtime():
     settings = Settings.load()
-    return settings, Database(settings.database_url, settings.encryption_key)
+    return settings, Database(settings.database_url, settings.encryption_key, signup_credits=settings.signup_credits)
 
 
 def create_app(settings=None, database=None):
@@ -130,6 +130,11 @@ def create_app(settings=None, database=None):
     @app.exception_handler(SQLAlchemyError)
     async def unavailable(request, exc):
         return JSONResponse({'detail': 'O serviço está temporariamente indisponível. Tente novamente.'}, status_code=503)
+
+    @app.get('/api/signup')
+    async def signup_offer():
+        config, _ = environment()
+        return {'trial_credits': config.signup_credits}
 
     @app.get('/api/health')
     async def health():

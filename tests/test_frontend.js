@@ -215,3 +215,14 @@ test('busy state locks preparation inputs and restores server restrictions after
   assert.equal(page.node('armButton').disabled,true);
   assert.match(page.node('prepareHint').textContent,/offline/);
 });
+
+
+test('signup offer reflects the campaign and supports disabling it', () => {
+  const page = loginPage();
+  page.run('signupCredits = 15; renderSignupOffer();');
+  assert.match(page.node('signupOffer').textContent, /15 créditos grátis no primeiro cadastro/);
+  assert.match(page.node('connectLead').textContent, /15 créditos grátis/);
+  page.run('signupCredits = 0; renderSignupOffer();');
+  assert.doesNotMatch(page.node('signupOffer').textContent, /15 créditos/);
+  assert.match(page.node('signupOffer').textContent, /Cadastro gratuito/);
+});

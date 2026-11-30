@@ -83,7 +83,10 @@ def digest(value):
 
 
 class Database:
-    def __init__(self, url, key):
+    def __init__(self, url, key, *, signup_credits=15):
+        if type(signup_credits) is not int or not 0 <= signup_credits <= 10000:
+            raise ValueError('SIGNUP_TRIAL_CREDITS deve estar entre 0 e 10000.')
+        self.signup_credits = signup_credits
         if url.startswith('postgres://'):
             url = 'postgresql+psycopg://' + url[len('postgres://'):]
         elif url.startswith('postgresql://'):
@@ -250,6 +253,8 @@ class Database:
             set_={'username': username}).returning(customers.c.user_id))
         if user_id != candidate:
             c.execute(delete(users).where(users.c.id == candidate))
+        else:
+            self._welcome_credit(c, user_id, telegram_id)
         user = c.execute(select(users).where(users.c.id == user_id)).mappings().one()
         if user['disabled']:
             raise ValueError('Este acesso foi bloqueado. Entre em contato com o responsável.')
@@ -374,12 +379,21 @@ class Database:
                 if customer['telegram_id'] != telegram_id:
                     raise ValueError('Conecte a mesma conta Telegram usada para entrar no painel.')
                 return
-            # Existing administrator/legacy invitations can bind once; zero initial credits.
+            # Existing administrator/legacy invitations can bind once and get the signup bonus.
             other = c.scalar(select(customers.c.user_id).where(customers.c.telegram_id == telegram_id))
             if other:
                 raise ValueError('Esta conta Telegram já possui cadastro. Entre pelo botão Telegram.')
             c.execute(insert(customers).values(user_id=user_id, telegram_id=telegram_id,
                 username=username, credits_available=0, credits_reserved=0))
+            self._welcome_credit(c, user_id, telegram_id)
+
+    def _welcome_credit(self, c, user_id, telegram_id):
+        # Only the transaction creating this Telegram identity can grant its welcome bonus.
+        if self.signup_credits:
+            c.execute(update(customers).where(customers.c.user_id == user_id).values(
+                credits_available=customers.c.credits_available + self.signup_credits))
+            self._credit_event(c, user_id, 'welcome', self.signup_credits, 0,
+                               'welcome:' + str(telegram_id))
 
     def _credit_event(self, c, user_id, kind, available, reserved, reference, round_id=None):
         c.execute(insert(credit_events).values(id=str(uuid.uuid4()), user_id=user_id, round_id=round_id,

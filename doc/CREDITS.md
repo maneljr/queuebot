@@ -10,7 +10,7 @@ isso antes da conexão. A sessão do navegador dura até sete dias, salvo revoga
 Até confirmar a autenticação, existem apenas tentativas temporárias de login,
 com validade máxima de dez minutos. O cadastro em `qb_users` e `qb_customers`
 é criado depois de o servidor obter a identidade autenticada do Telegram.
-Cada ID Telegram possui um único cadastro e começa com saldo zero. Repetir o
+Cada ID Telegram possui um único cadastro e novos cadastros recebem 15 créditos de teste durante a campanha. Repetir o
 login recupera o mesmo cliente, não concede novos créditos e preserva um envio
 que já esteja preparado em outra sessão. Trocar de navegador exige autenticar
 novamente; não é preciso desconectar a sessão de envio existente.
@@ -30,7 +30,7 @@ dependem da migração. A configuração local continua usando seu banco separad
 
 O código administrativo continua aceito em "Acesso administrativo ou código
 anterior". Os convites anteriores continuam compatíveis: a primeira conexão
-vincula a conta Telegram e começa com zero créditos. Não crie novos convites
+vincula a conta Telegram e recebe o bônus de primeiro cadastro vigente. Não crie novos convites
 para clientes: envie a URL principal. O administrador anterior sem conta vinculada
 mantém o modo interno de teste; depois de vincular Telegram, também usa créditos.
 
@@ -115,3 +115,17 @@ python -m cloud.manage grant-credits --customer-id ID_INTERNO_DO_CLIENTE --credi
 
 Isso afeta somente o banco configurado localmente. Não altere o ambiente local
 para apontar ao banco de produção durante testes de desenvolvimento.
+
+## Campanha de testes aberta
+
+Compartilhe o endereço principal com qualquer pessoa. Novos clientes recebem
+15 créditos, registrados como `welcome` em `qb_credit_events`. A concessão ocorre
+na mesma transação que cria o cliente e apenas após autenticar o Telegram.
+Entrar novamente, trocar de navegador ou repetir requisições não renova o bônus.
+Clientes que já existiam mantêm seu saldo atual, sem recarga retroativa.
+
+`SIGNUP_TRIAL_CREDITS` é opcional e vale `15` por padrão. Para encerrar a campanha,
+defina `SIGNUP_TRIAL_CREDITS=0` no ambiente da API e do Daemon e faça redeploy.
+A tela de entrada consulta a configuração efetiva, sem anunciar um bônus desativado.
+Créditos já concedidos continuam válidos; a configuração afeta cadastros futuros.
+Não há migração adicional: o bônus usa as tabelas e o histórico existentes.

@@ -10,6 +10,7 @@ let manualPhone = false;
 let loginAttempt = false;
 let loginSyncing = false;
 let authVersion = 0;
+let signupCredits = null;
 const activeStatuses = new Set(['reserved', 'waiting_open', 'waiting_block']);
 const statusNames = {reserved:'Preparando',waiting_open:'Aguardando abertura',waiting_block:'Aguardando novo bloqueio',confirmed:'Enviado',simulated:'Simulação concluída',expired:'Janela encerrada',cancelled:'Cancelado',disconnected:'Conexão perdida',interrupted:'Interrompido',uncertain:'Confira o histórico',failed:'Não preparado'};
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -90,6 +91,27 @@ function clearPrivateInputs() {
   showPasswordError('');
 }
 
+function renderSignupOffer() {
+  const bonus = Number.isInteger(signupCredits) && signupCredits > 0;
+  $('signupOffer').textContent = bonus
+    ? 'Ganhe ' + signupCredits + ' créditos grátis no primeiro cadastro para testar. Compartilhe este site com seus amigos: cada conta Telegram nova recebe seu próprio bônus.'
+    : signupCredits === 0 ? 'Cadastro gratuito. Após entrar, informe seu ID ao responsável para receber créditos.'
+    : 'Crie sua conta pelo Telegram para começar a testar.';
+  if (!current) $('connectLead').textContent = bonus
+    ? 'Entre por QR Code ou telefone e receba ' + signupCredits + ' créditos grátis no seu primeiro cadastro.'
+    : 'Use QR Code ou telefone. No primeiro acesso, criamos seu cadastro automaticamente.';
+}
+
+async function loadSignupOffer() {
+  try {
+    const offer = await api('/signup');
+    if (Number.isInteger(offer.trial_credits) && offer.trial_credits >= 0) {
+      signupCredits = offer.trial_credits;
+      renderSignupOffer();
+    }
+  } catch { /* The login remains available if the informational request fails. */ }
+}
+
 function showAccess() {
   $('accessView').hidden = false;
   $('memberView').hidden = true;
@@ -98,7 +120,7 @@ function showAccess() {
   moveConnectionTo('loginMount');
   $('connectView').hidden = false;
   $('connectTitle').textContent = 'Entre com seu Telegram';
-  $('connectLead').textContent = 'Use QR Code ou telefone. No primeiro acesso, seu cadastro é criado com zero créditos.';
+  renderSignupOffer();
   $('showQr').textContent = 'Entrar por QR Code';
   $('reconnect').hidden = true;
 }
@@ -552,6 +574,7 @@ $('copyCustomerId').addEventListener('click', () => action(async () => {
 }));
 
 async function boot() {
+  void loadSignupOffer();
   const invite = new URLSearchParams(location.hash.slice(1)).get('invite');
   if (invite) {
     history.replaceState(null, '', location.pathname + location.search);

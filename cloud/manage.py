@@ -25,7 +25,7 @@ def main():
         print(secrets.token_urlsafe(32))
         return
     settings = Settings.load(worker=True)
-    db = Database(settings.database_url, settings.encryption_key)
+    db = Database(settings.database_url, settings.encryption_key, signup_credits=settings.signup_credits)
     try:
         if args.command == 'init':
             db.initialize()

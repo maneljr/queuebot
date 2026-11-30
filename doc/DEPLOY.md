@@ -129,7 +129,7 @@ trocada depois de medir, mantendo apenas uma região/instância neste piloto.
 ## 6. Cadastrar clientes e conceder créditos
 
 Na versão 2, envie o endereço principal do aplicativo. O cliente entra com Telegram
-por QR Code ou telefone e é cadastrado automaticamente, com zero créditos.
+por QR Code ou telefone e é cadastrado automaticamente, com 15 créditos de teste durante a campanha.
 Ele informa o ID de cliente exibido no painel; você concede os créditos manualmente
 no SQL Editor do Supabase. Não é necessário configurar bot adicional no BotFather.
 
@@ -169,3 +169,10 @@ Fontes: [Daemons](https://vercel.com/docs/daemons),
 [configuração](https://vercel.com/docs/daemons/config-reference),
 [FastAPI](https://vercel.com/docs/frameworks/backend/fastapi),
 [Supabase](https://supabase.com/docs/guides/database/connecting-to-postgres).
+
+## Domínio e campanha aberta
+
+Configure `PUBLIC_APP_URL` com o endereço HTTPS principal, sem barra final.
+Após mudar o domínio na Vercel, atualize essa variável e faça redeploy para
+manter a validação de origem correta. `SIGNUP_TRIAL_CREDITS` vale 15 por padrão;
+use 0 para encerrar o bônus de novos cadastros. Não é necessário modificar o banco.

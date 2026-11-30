@@ -18,6 +18,7 @@ class Settings:
     app_url: str = 'http://localhost:8000'
     production: bool = False
     bootstrap_code: str = ''
+    signup_credits: int = 15
 
     @classmethod
     def load(cls, *, worker=False):
@@ -37,4 +38,5 @@ class Settings:
             raise ValueError('Use PostgreSQL persistente em producao.')
         return cls(database_url, key, int(os.getenv('TELEGRAM_API_ID', '0')),
                    os.getenv('TELEGRAM_API_HASH', ''), app_url, production,
-                   os.getenv('BOOTSTRAP_INVITE_CODE', ''))
+                   os.getenv('BOOTSTRAP_INVITE_CODE', ''),
+                   int(os.getenv('SIGNUP_TRIAL_CREDITS', '15')))

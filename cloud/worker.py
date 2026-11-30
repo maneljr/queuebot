@@ -426,7 +426,7 @@ class Worker:
 
 async def main():
     settings = Settings.load(worker=True)
-    db = Database(settings.database_url, settings.encryption_key)
+    db = Database(settings.database_url, settings.encryption_key, signup_credits=settings.signup_credits)
     with singleton(db) as lease:
         worker = Worker(settings, db)
         worker.lease = lease
