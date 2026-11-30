@@ -226,3 +226,35 @@ test('signup offer reflects the campaign and supports disabling it', () => {
   assert.doesNotMatch(page.node('signupOffer').textContent, /15 créditos/);
   assert.match(page.node('signupOffer').textContent, /Cadastro gratuito/);
 });
+
+
+test('contact checkbox draft survives state polling and withdrawal stays available offline', () => {
+  const page=loginPage();
+  page.run(`current = ${JSON.stringify(memberState('connected'))}; current.contact_preferences={consent:true,phone_available:true}; renderContactPreferences();`);
+  assert.equal(page.node('contactMarketing').checked,true);
+  page.node('contactMarketing').checked=false;
+  page.node('contactMarketing').handlers.change();
+  page.run("current.worker_online=false; current.telegram.status='service_offline'; renderContactPreferences();");
+  assert.equal(page.node('contactMarketing').checked,false);
+  assert.equal(page.node('saveContactPrefs').disabled,false);
+  page.node('contactMarketing').checked=true;
+  page.node('contactMarketing').handlers.change();
+  assert.equal(page.node('saveContactPrefs').disabled,true);
+  assert.match(page.node('contactStatus').textContent,/Conecte seu Telegram/);
+});
+
+test('withdrawing contact clears the stored preference without waiting for Telegram', async () => {
+  const page=loginPage();
+  page.run(`current = ${JSON.stringify(memberState('connected'))}; current.contact_preferences={consent:true,phone_available:true}; renderContactPreferences();
+    api = async (route, options) => {
+      if (route !== '/contact-preferences' || options.data.consent !== false) throw new Error('Wrong route');
+      return {contact_preferences:{consent:false,phone_available:false}};
+    };`);
+  page.node('contactMarketing').checked=false;
+  page.node('contactMarketing').handlers.change();
+  page.node('contactForm').handlers.submit({preventDefault() {}});
+  await new Promise(setImmediate);
+  assert.equal(page.node('contactMarketing').checked,false);
+  assert.match(page.node('notice').textContent,/Autorização cancelada/);
+  assert.equal(page.run('current.contact_preferences.phone_available'),false);
+});

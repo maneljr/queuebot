@@ -11,6 +11,10 @@ let loginAttempt = false;
 let loginSyncing = false;
 let authVersion = 0;
 let signupCredits = null;
+let signupChoiceSaving = false;
+let contactOwner = null;
+let contactDirty = false;
+let contactVersion = 0;
 const activeStatuses = new Set(['reserved', 'waiting_open', 'waiting_block']);
 const statusNames = {reserved:'Preparando',waiting_open:'Aguardando abertura',waiting_block:'Aguardando novo bloqueio',confirmed:'Enviado',simulated:'Simulação concluída',expired:'Janela encerrada',cancelled:'Cancelado',disconnected:'Conexão perdida',interrupted:'Interrompido',uncertain:'Confira o histórico',failed:'Não preparado'};
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -87,6 +91,10 @@ function clearPrivateInputs() {
   $('inviteList').replaceChildren();
   $('group').replaceChildren(new Option('Atualize seus grupos para começar', ''));
   $('simulate').checked = false;
+  $('signupMarketing').checked = false;
+  $('contactMarketing').checked = false;
+  contactDirty = false;
+  contactOwner = null;
   hidePassword();
   showPasswordError('');
 }
@@ -123,6 +131,7 @@ function showAccess() {
   renderSignupOffer();
   $('showQr').textContent = 'Entrar por QR Code';
   $('reconnect').hidden = true;
+  $('signupContactChoice').hidden = false;
 }
 
 function renderLogin(state) {
@@ -167,6 +176,7 @@ async function syncLogin({silent=false} = {}) {
   try {
     const result = await api('/login/state');
     if (version !== authVersion) return;
+    if (!signupChoiceSaving && typeof result.contact_consent === 'boolean') $('signupMarketing').checked = result.contact_consent;
     loginAttempt = true;
     if (result.completed) {
       loginAttempt = false;
@@ -188,7 +198,9 @@ async function syncLogin({silent=false} = {}) {
 async function loginCommand(kind, data = {}) {
   const starting = !loginAttempt || kind === 'qr' || kind === 'phone';
   if (starting && kind !== 'qr' && kind !== 'phone') throw new Error('Inicie o login novamente.');
-  await api(starting ? '/login/start' : '/login/action', {method:'POST', data:{kind, data}});
+  const request = {kind, data};
+  if (starting) request.marketing_consent = $('signupMarketing').checked;
+  await api(starting ? '/login/start' : '/login/action', {method:'POST', data:request});
   loginAttempt = true;
   $('loginStatus').textContent = 'Aguardando o Telegram…';
   for (let attempt = 0; attempt < 45; attempt++) {
@@ -214,10 +226,13 @@ async function sync() {
   if (syncing) return;
   syncing = true;
   const version = authVersion;
+  const contactSnapshotVersion = contactVersion;
   try {
     const state = await api('/state');
     if (version !== authVersion) return;
+    if (contactSnapshotVersion !== contactVersion && current?.user.id === state.user.id) state.contact_preferences = current.contact_preferences;
     current = state;
+    $('signupContactChoice').hidden = true;
     moveConnectionTo('memberLoginMount');
     $('connectTitle').textContent = 'Conecte seu Telegram';
     $('connectLead').textContent = 'Use a mesma conta Telegram do seu cadastro para autorizar os envios.';
@@ -271,6 +286,25 @@ function loginPanels(show) {
   ['loginIdle','qrArea','phoneForm','codeForm','passwordForm'].forEach((id) => {$(id).hidden = id !== show;});
 }
 
+function renderContactPreferences() {
+  $('contactSettings').hidden = !current.customer;
+  const preference = current.contact_preferences || {consent:false, phone_available:false};
+  if (contactOwner !== current.user.id) {
+    contactOwner = current.user.id;
+    contactDirty = false;
+  }
+  if (!contactDirty) $('contactMarketing').checked = preference.consent;
+  const enabling = $('contactMarketing').checked;
+  const needsConnection = enabling && (!current.worker_online || current.telegram.status !== 'connected');
+  $('contactMarketing').disabled = busy;
+  $('saveContactPrefs').disabled = busy || !contactDirty || needsConnection;
+  $('contactStatus').textContent = contactDirty && needsConnection
+    ? 'Conecte seu Telegram para autorizar e guardar o número. Você pode cancelar uma autorização mesmo com o serviço offline.'
+    : preference.consent
+      ? preference.phone_available ? 'Você autorizou o contato futuro. Seu número está guardado com criptografia.' : 'Você autorizou, mas o Telegram não informou seu número. Nenhum telefone foi guardado.'
+      : 'Você não autorizou ofertas. Nenhum número está guardado para essa finalidade.';
+}
+
 function renderState() {
   if (!current) return;
   const online = current.worker_online;
@@ -279,6 +313,7 @@ function renderState() {
   const latest = current.rounds[0];
   const active = Boolean(latest && activeStatuses.has(latest.status));
   const customer = current.customer;
+  renderContactPreferences();
   $('creditPanel').hidden = !customer;
   if (customer) {
     $('customerId').value = current.user.id;
@@ -482,6 +517,40 @@ async function loadInvites() {
   }
   $('inviteList').replaceChildren(fragment);
 }
+
+$('signupMarketing').addEventListener('change', async () => {
+  if (current || !loginAttempt || signupChoiceSaving) return;
+  signupChoiceSaving = true;
+  $('signupMarketing').disabled = true;
+  try {
+    await api('/login/contact-choice', {method:'POST', data:{consent:$('signupMarketing').checked}});
+  } catch (error) {
+    notify(error.message || 'Não foi possível alterar a preferência. Confira no painel após entrar.');
+  } finally {
+    signupChoiceSaving = false;
+    $('signupMarketing').disabled = false;
+    await syncLogin({silent:true});
+  }
+});
+$('contactMarketing').addEventListener('change', () => {
+  contactDirty = true;
+  if (current) renderContactPreferences();
+});
+$('contactForm').addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (!current || !contactDirty) return;
+  const consent = $('contactMarketing').checked;
+  void action(async () => {
+    const result = consent
+      ? await command('contact', {consent:true})
+      : await api('/contact-preferences', {method:'POST', data:{consent:false}});
+    contactVersion++;
+    current.contact_preferences = result.contact_preferences;
+    contactDirty = false;
+    renderContactPreferences();
+    notify(consent ? 'Autorização registrada. Nenhuma oferta será enviada agora.' : 'Autorização cancelada. O número foi removido da base de contatos.', true);
+  });
+});
 
 $('accessForm').addEventListener('submit', (event) => {
   event.preventDefault();

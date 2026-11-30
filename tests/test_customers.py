@@ -258,7 +258,7 @@ class LoginWorkerTests(unittest.IsolatedAsyncioTestCase):
         account.client = client
         with patch('cloud.worker.StringSession.save',return_value='test-session'):
             await account.authorized()
-        db.complete_login.assert_called_once_with('attempt',77,'Ana','ana','test-session')
+        db.complete_login.assert_called_once_with('attempt',77,'Ana','ana','test-session',phone=None)
         db.save_account.assert_not_called()
         client.disconnect.assert_awaited_once()
         self.assertTrue(account.login_completed)

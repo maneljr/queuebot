@@ -33,3 +33,6 @@
 #twoFactor[aria-invalid=true]{border-color:#962b35;border-width:2px}
 .prepare-hint{font-size:.8125rem;line-height:1.7;color:var(--muted);margin:0 0 16px}
 .prepare-hint.needs-credits{color:#962b35;font-weight:650}
+
+.contact-choice{margin:24px 0}.contact-choice .check-row{align-items:flex-start;margin:0;line-height:1.7;font-size:.8125rem}.contact-choice input{margin-top:4px}.contact-choice .form-note{margin-top:10px!important}
+.contact-settings{border-top:1px solid var(--line);margin-top:32px;padding-top:20px}.contact-settings summary{cursor:pointer;font-size:.9375rem;font-weight:650;min-height:44px;padding:8px 0}.contact-settings>p,.contact-settings form{max-width:70ch}.contact-settings>p{font-size:.875rem;line-height:1.7;color:var(--muted)}.contact-settings .check-row{align-items:flex-start}.contact-settings .check-row input{margin-top:4px}.contact-settings .field-note{margin-bottom:18px}

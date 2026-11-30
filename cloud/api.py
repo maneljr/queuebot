@@ -8,11 +8,12 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy.exc import SQLAlchemyError
 
 from .database import Database
 from .settings import ROOT, Settings
+from .contact import CONSENT_TEXT, CONSENT_VERSION
 
 COOKIE = 'queuebot_access'
 
@@ -26,13 +27,19 @@ class InviteIn(BaseModel):
 
 
 class CommandIn(BaseModel):
-    kind: Literal['qr', 'phone', 'code', 'password', 'groups', 'arm', 'stop', 'disconnect', 'reconnect']
+    kind: Literal['qr', 'phone', 'code', 'password', 'groups', 'arm', 'stop', 'disconnect', 'reconnect', 'contact']
     data: dict = Field(default_factory=dict)
 
 
 class LoginIn(BaseModel):
+    marketing_consent: StrictBool = False
     kind: Literal['qr', 'phone', 'code', 'password']
     data: dict = Field(default_factory=dict)
+
+
+class ContactIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    consent: StrictBool
 
 
 class PhoneIn(BaseModel):
@@ -59,7 +66,7 @@ class ArmIn(BaseModel):
 
 
 def validate_command(command):
-    models = {'phone': PhoneIn, 'code': CodeIn, 'password': PasswordIn, 'arm': ArmIn}
+    models = {'phone': PhoneIn, 'code': CodeIn, 'password': PasswordIn, 'arm': ArmIn, 'contact': ContactIn}
     if command.kind in models:
         try:
             result = models[command.kind].model_validate(command.data).model_dump()
@@ -160,12 +167,32 @@ def create_app(settings=None, database=None):
         if old:
             await asyncio.to_thread(db.cancel_login, old)
         try:
-            token = await asyncio.to_thread(db.start_login, payload.kind, data)
+            token = await asyncio.to_thread(db.start_login, payload.kind, data, marketing_consent=payload.marketing_consent)
         except ValueError as exc:
             raise HTTPException(429, str(exc)) from None
         response.set_cookie('queuebot_login', token, max_age=600, secure=config.production,
                             httponly=True, samesite='lax', path='/api/login')
         return {'ok': True}
+
+    @app.post('/api/login/contact-choice')
+    async def login_contact_choice(payload: ContactIn, request: Request):
+        _, db = environment()
+        try:
+            await asyncio.to_thread(db.set_login_contact_choice, request.cookies.get('queuebot_login', ''), payload.consent)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {'ok': True}
+
+    @app.post('/api/contact-preferences')
+    async def withdraw_contact(payload: ContactIn, user=Depends(current_user)):
+        _, db = environment()
+        if payload.consent:
+            raise HTTPException(422, 'Conecte seu Telegram e confirme a autorização pelo painel.')
+        try:
+            preference = await asyncio.to_thread(db.set_contact_preference, user['id'], False)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {'contact_preferences': preference}
 
     @app.post('/api/login/action')
     async def login_action(payload: LoginIn, request: Request):
@@ -233,6 +260,7 @@ def create_app(settings=None, database=None):
         customer = await asyncio.to_thread(db.customer, user['id'])
         return {'user': {'id': user['id'], 'name': user['name'], 'is_admin': user['is_admin']},
                 'customer': customer,
+                'contact_preferences': await asyncio.to_thread(db.contact_preference, user['id']),
                 'has_session': bool(account['session_cipher']),
                 'telegram': status, 'rounds': history, 'worker_online': online}
 
@@ -244,6 +272,8 @@ def create_app(settings=None, database=None):
         if not await asyncio.to_thread(db.rate_limit, 'actions:' + user['id'], 30):
             raise HTTPException(429, 'Muitas solicitações. Aguarde um minuto.')
         data = validate_command(payload)
+        if payload.kind == 'contact':
+            data.update(consent_version=CONSENT_VERSION, consent_text=CONSENT_TEXT)
         if payload.kind == 'arm' and data.get('send'):
             customer = await asyncio.to_thread(db.customer, user['id'])
             if (customer and customer['credits_available'] < 1) or (not customer and not user['is_admin']):

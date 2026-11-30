@@ -9,6 +9,7 @@ from sqlalchemy import (BigInteger, Boolean, Column, Float, ForeignKey, Integer,
                         MetaData, String, Table, Text, CheckConstraint, create_engine, delete,
                         func, insert, select, text, update)
 from sqlalchemy.pool import StaticPool
+from .contact import CONSENT_TEXT, CONSENT_VERSION, verified_phone
 
 metadata = MetaData()
 users = Table('qb_users', metadata,
@@ -75,6 +76,23 @@ login_attempts = Table('qb_login_attempts', metadata,
     Column('kind', String(24)), Column('payload_cipher', Text),
     Column('command_status', String(16), nullable=False), Column('state_cipher', Text),
     Column('user_id', String(36), ForeignKey('qb_users.id')), Column('access_cipher', Text))
+contact_preferences = Table('qb_contact_preferences', metadata,
+    Column('user_id', String(36), ForeignKey('qb_customers.user_id'), primary_key=True),
+    Column('consent', Boolean, nullable=False, server_default=text('false')),
+    Column('phone_cipher', Text), Column('updated_at', Float, nullable=False),
+    Column('granted_at', Float), Column('withdrawn_at', Float),
+    Column('consent_version', String(32), nullable=False), Column('consent_text', Text, nullable=False),
+    CheckConstraint('consent OR phone_cipher IS NULL', name='qb_contact_phone_requires_consent'))
+contact_events = Table('qb_contact_consent_events', metadata,
+    Column('id', String(36), primary_key=True),
+    Column('user_id', String(36), ForeignKey('qb_customers.user_id'), nullable=False),
+    Column('consent', Boolean, nullable=False), Column('occurred_at', Float, nullable=False),
+    Column('consent_version', String(32), nullable=False), Column('consent_text', Text, nullable=False),
+    Column('source', String(16), nullable=False))
+login_contact_choices = Table('qb_login_contact_choices', metadata,
+    Column('attempt_id', String(36), ForeignKey('qb_login_attempts.id', ondelete='CASCADE'), primary_key=True),
+    Column('consent', Boolean, nullable=False), Column('chosen_at', Float, nullable=False),
+    Column('consent_version', String(32), nullable=False), Column('consent_text', Text, nullable=False))
 ACTIVE = ('reserved', 'waiting_open', 'waiting_block')
 
 
@@ -264,7 +282,9 @@ class Database:
             expires_at=time.time() + 7 * 86400))
         return user_id, token
 
-    def start_login(self, kind, payload):
+    def start_login(self, kind, payload, *, marketing_consent=False):
+        if type(marketing_consent) is not bool:
+            raise ValueError('Preferência inválida.')
         attempt_id, token = str(uuid.uuid4()), secrets.token_urlsafe(32)
         with self.engine.begin() as c:
             c.execute(update(heartbeat).where(heartbeat.c.id == 1).values(seen_at=heartbeat.c.seen_at))
@@ -276,6 +296,8 @@ class Database:
                 created_at=time.time(), expires_at=time.time() + 600, kind=kind,
                 payload_cipher=self.seal(payload), command_status='pending',
                 state_cipher=self.seal({'status': 'starting'})))
+            c.execute(insert(login_contact_choices).values(attempt_id=attempt_id, consent=marketing_consent,
+                chosen_at=time.time(), consent_version=CONSENT_VERSION, consent_text=CONSENT_TEXT))
         return token
 
     def login_state(self, token):
@@ -284,8 +306,9 @@ class Database:
                 login_attempts.c.expires_at > time.time())).mappings().first()
             if not row:
                 return None
+            consent = c.scalar(select(login_contact_choices.c.consent).where(login_contact_choices.c.attempt_id == row['id']))
             return {'state': self.unseal(row['state_cipher']), 'command_status': row['command_status'],
-                    'completed': bool(row['user_id'])}
+                    'completed': bool(row['user_id']), 'contact_consent': bool(consent)}
 
     def take_login_access(self, token):
         with self.engine.begin() as c:
@@ -303,6 +326,21 @@ class Database:
         with self.engine.begin() as c:
             c.execute(update(login_attempts).where(login_attempts.c.token_hash == digest(token)).values(
                 expires_at=0, payload_cipher=None, access_cipher=None))
+
+    def set_login_contact_choice(self, token, consent):
+        if type(consent) is not bool:
+            raise ValueError('Preferência inválida.')
+        with self.engine.begin() as c:
+            attempt_id = c.scalar(update(login_attempts).where(login_attempts.c.token_hash == digest(token),
+                login_attempts.c.expires_at > time.time(), login_attempts.c.user_id.is_(None))
+                .values(expires_at=login_attempts.c.expires_at).returning(login_attempts.c.id))
+            if not attempt_id:
+                raise ValueError('O login terminou ou expirou. Altere sua preferência no painel.')
+            values = dict(consent=consent, chosen_at=time.time(), consent_version=CONSENT_VERSION, consent_text=CONSENT_TEXT)
+            if c.scalar(select(login_contact_choices.c.attempt_id).where(login_contact_choices.c.attempt_id == attempt_id)):
+                c.execute(update(login_contact_choices).where(login_contact_choices.c.attempt_id == attempt_id).values(**values))
+            else:
+                c.execute(insert(login_contact_choices).values(attempt_id=attempt_id, **values))
 
     def enqueue_login(self, token, kind, payload):
         with self.engine.begin() as c:
@@ -342,7 +380,7 @@ class Database:
             return bool(c.scalar(select(login_attempts.c.id).where(login_attempts.c.id == attempt_id,
                 login_attempts.c.expires_at > time.time(), login_attempts.c.user_id.is_(None))))
 
-    def complete_login(self, attempt_id, telegram_id, name, username, session):
+    def complete_login(self, attempt_id, telegram_id, name, username, session, *, phone=None):
         if type(telegram_id) is not int or telegram_id <= 0 or not session:
             raise ValueError('Conta Telegram inválida.')
         with self.engine.begin() as c:
@@ -352,6 +390,15 @@ class Database:
             if not attempt:
                 raise ValueError('Login expirado. Entre com Telegram novamente.')
             user_id, token = self._register_telegram(c, telegram_id, name[:80], username)
+            choice = c.execute(select(login_contact_choices).where(login_contact_choices.c.attempt_id == attempt_id)).mappings().first()
+            previous = c.execute(select(contact_preferences).where(contact_preferences.c.user_id == user_id)).mappings().first()
+            # An unchecked returning login does not silently revoke an earlier choice.
+            # Withdrawal is explicit and remains available in the panel, even offline.
+            if not previous or (choice and choice['consent']):
+                self._set_contact_preference(c, user_id, bool(choice and choice['consent']), phone,
+                    choice['consent_version'] if choice else CONSENT_VERSION,
+                    choice['consent_text'] if choice else CONSENT_TEXT, 'signup')
+
             existing = c.execute(select(accounts).where(accounts.c.user_id == user_id)).mappings().first()
             # Keep an existing sender session/round intact when logging in from another browser.
             stored = not existing or not existing['session_cipher']
@@ -366,6 +413,40 @@ class Database:
                 user_id=user_id, access_cipher=self.seal(token), payload_cipher=None,
                 state_cipher=self.seal({'status':'connected'}), command_status='done'))
             return stored
+
+    def _set_contact_preference(self, c, user_id, consent, phone, version, wording, source):
+        locked = c.scalar(update(customers).where(customers.c.user_id == user_id).values(
+            credits_available=customers.c.credits_available).returning(customers.c.user_id))
+        if not locked:
+            raise ValueError('Conecte sua conta Telegram para concluir o cadastro primeiro.')
+        previous = c.execute(select(contact_preferences).where(contact_preferences.c.user_id == user_id)).mappings().first()
+        number = verified_phone(phone) if consent else None
+        encrypted = self.seal(number) if number else (previous['phone_cipher'] if consent and previous and previous['consent'] else None)
+        changed = not previous or previous['consent'] != consent or previous['consent_version'] != version
+        now = time.time()
+        values = dict(consent=consent, phone_cipher=encrypted, updated_at=now,
+            granted_at=(now if changed else previous['granted_at']) if consent else (previous['granted_at'] if previous else None),
+            withdrawn_at=now if previous and previous['consent'] and not consent else (previous['withdrawn_at'] if previous else None),
+            consent_version=version, consent_text=wording)
+        if previous:
+            c.execute(update(contact_preferences).where(contact_preferences.c.user_id == user_id).values(**values))
+        else:
+            c.execute(insert(contact_preferences).values(user_id=user_id, **values))
+        if changed:
+            c.execute(insert(contact_events).values(id=str(uuid.uuid4()), user_id=user_id, consent=consent,
+                occurred_at=now, consent_version=version, consent_text=wording, source=source))
+
+    def set_contact_preference(self, user_id, consent, *, phone=None, version=CONSENT_VERSION, wording=CONSENT_TEXT):
+        if type(consent) is not bool:
+            raise ValueError('Preferência inválida.')
+        with self.engine.begin() as c:
+            self._set_contact_preference(c, user_id, consent, phone, version, wording, 'settings')
+        return self.contact_preference(user_id)
+
+    def contact_preference(self, user_id):
+        with self.engine.connect() as c:
+            row = c.execute(select(contact_preferences).where(contact_preferences.c.user_id == user_id)).mappings().first()
+            return {'consent': bool(row and row['consent']), 'phone_available': bool(row and row['consent'] and row['phone_cipher'])}
 
     def customer(self, user_id):
         with self.engine.connect() as c:
@@ -500,6 +581,7 @@ class Database:
                 self._settle_credit(c, round_id, 'interrupted')
             c.execute(update(commands).where(commands.c.status == 'running').values(
                 status='failed', payload_cipher=None, error='Solicitação interrompida pelo reinício. Tente novamente.'))
+            c.execute(delete(login_contact_choices))
             c.execute(delete(login_attempts))
             # QR e estados de login pendentes nao sobrevivem ao processo.
             c.execute(update(accounts).values(state_cipher=self.seal({'status': 'disconnected'})))
@@ -511,6 +593,8 @@ class Database:
                 commands.c.expires_at <= now).values(status='failed', payload_cipher=None,
                 error='Solicitação expirou. Tente novamente.'))
             c.execute(delete(commands).where(commands.c.created_at < now - 86400))
+            c.execute(delete(login_contact_choices).where(login_contact_choices.c.attempt_id.in_(
+                select(login_attempts.c.id).where(login_attempts.c.expires_at < now))))
             c.execute(delete(login_attempts).where(login_attempts.c.expires_at < now))
             c.execute(delete(tokens).where(tokens.c.expires_at < now))
             c.execute(delete(limits).where(limits.c.expires_at < now))

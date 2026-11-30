@@ -82,7 +82,7 @@ class Account:
         if self.onboarding:
             stored = await asyncio.to_thread(self.db.complete_login, self.user_id, self.me.id,
                 self.me.first_name or 'Cliente Telegram', getattr(self.me, 'username', None),
-                StringSession.save(self.client.session))
+                StringSession.save(self.client.session), phone=getattr(self.me, 'phone', None))
             self.login_completed = True
             self.login_session_saved = stored
             if not stored:
@@ -195,6 +195,11 @@ class Account:
                     await self.runner.stop()
                 return {}
             await self.require_authorized()
+            if kind == 'contact':
+                preference = await asyncio.to_thread(self.db.set_contact_preference, self.user_id,
+                    payload['consent'], phone=getattr(self.me, 'phone', None),
+                    version=payload['consent_version'], wording=payload['consent_text'])
+                return {'contact_preferences': preference}
             if kind == 'groups':
                 result = []
                 async for dialog in self.client.iter_dialogs():
