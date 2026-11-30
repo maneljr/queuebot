@@ -29,7 +29,7 @@ def friendly_error(exc):
         'PhoneNumberInvalidError': 'Número inválido. Inclua o código do país, por exemplo +55.',
         'PhoneCodeInvalidError': 'Código incorreto. Confira a mensagem do Telegram.',
         'PhoneCodeExpiredError': 'O código expirou. Solicite outro código.',
-        'PasswordHashInvalidError': 'Senha de duas etapas incorreta. Tente novamente.',
+        'PasswordHashInvalidError': 'Senha do Telegram incorreta. Confira e tente novamente.',
         'SessionRevokedError': 'A conexão foi revogada no Telegram. Conecte a conta novamente.',
         'AuthKeyUnregisteredError': 'Sua conexão expirou. Conecte o Telegram novamente.',
         'ApiIdInvalidError': 'O serviço precisa revisar as credenciais da aplicação Telegram.',
@@ -44,8 +44,10 @@ def friendly_error(exc):
 
 
 class Account:
-    def __init__(self, user_id, db, settings):
+    def __init__(self, user_id, db, settings, *, onboarding=False):
         self.user_id, self.db, self.settings = user_id, db, settings
+        self.onboarding, self.login_completed = onboarding, False
+        self.login_session_saved = False
         self.lock = asyncio.Lock()
         self.client = None
         self.qr_task = None
@@ -56,12 +58,15 @@ class Account:
         self.runner = None
 
     async def state(self, status, **values):
-        await asyncio.to_thread(self.db.save_account, self.user_id, state={'status': status, **values})
+        if self.onboarding:
+            await asyncio.to_thread(self.db.save_login_state, self.user_id, {'status': status, **values})
+        else:
+            await asyncio.to_thread(self.db.save_account, self.user_id, state={'status': status, **values})
 
     async def ensure_client(self):
         if self.client is None:
-            account = await asyncio.to_thread(self.db.account, self.user_id)
-            session = self.db.unseal(account['session_cipher']) or ''
+            account = None if self.onboarding else await asyncio.to_thread(self.db.account, self.user_id)
+            session = (self.db.unseal(account['session_cipher']) or '') if account else ''
             self.client = TelegramClient(StringSession(session), self.settings.api_id,
                 self.settings.api_hash, request_retries=2, connection_retries=0,
                 auto_reconnect=False, flood_sleep_threshold=0, sequential_updates=True,
@@ -74,6 +79,25 @@ class Account:
         self.me = await self.client.get_me()
         if not self.me or self.me.bot:
             raise ValueError('Conecte uma conta pessoal do Telegram, não uma conta de bot.')
+        if self.onboarding:
+            stored = await asyncio.to_thread(self.db.complete_login, self.user_id, self.me.id,
+                self.me.first_name or 'Cliente Telegram', getattr(self.me, 'username', None),
+                StringSession.save(self.client.session))
+            self.login_completed = True
+            self.login_session_saved = stored
+            if not stored:
+                await self.client.log_out()
+            await self.client.disconnect()
+            self.client, self.me = None, None
+            return
+        try:
+            await asyncio.to_thread(self.db.bind_telegram, self.user_id, self.me.id,
+                self.me.first_name, getattr(self.me, 'username', None))
+        except ValueError:
+            await self.client.disconnect()
+            self.client, self.me = None, None
+            await self.state('wrong_account')
+            raise
         self.client._request_retries = 0  # Telethon 1.45.0: sem retry de RPC em rodadas.
         await asyncio.to_thread(self.db.save_account, self.user_id,
             state={'status': 'connected', 'name': self.me.first_name or 'Conta conectada'},
@@ -108,6 +132,8 @@ class Account:
                     await self.state('password_required')
         except asyncio.CancelledError:
             raise
+        except ValueError as exc:
+            await self.state('error' if self.onboarding else 'wrong_account', error=friendly_error(exc))
         except Exception:
             async with self.lock:
                 if self.qr is qr:
@@ -273,6 +299,7 @@ class Worker:
     def __init__(self, settings, db):
         self.settings, self.db = settings, db
         self.accounts = {}
+        self.logins = {}
         self.stopping = asyncio.Event()
         self.tasks = set()
         self.lease = None
@@ -295,7 +322,33 @@ class Worker:
         finally:
             command.pop('payload', None)
 
+    async def process_login(self, command):
+        try:
+            account = self.logins.setdefault(command['id'], Account(command['id'], self.db, self.settings, onboarding=True))
+            if not await asyncio.to_thread(self.db.login_pending, command['id']):
+                return
+            await account.execute(command['kind'], command['payload'])
+            await asyncio.to_thread(self.db.finish_login_command, command['id'])
+        except Exception as exc:
+            try:
+                await asyncio.to_thread(self.db.finish_login_command, command['id'], friendly_error(exc))
+            except Exception:
+                print('Falha no registro de login. Nenhuma credencial foi registrada nos logs.', flush=True)
+        finally:
+            command.pop('payload', None)
+
     async def housekeeping(self):
+        for attempt_id, account in list(self.logins.items()):
+            if account.login_completed or not await asyncio.to_thread(self.db.login_pending, attempt_id):
+                async with account.lock:
+                    await account.cancel_qr()
+                    if account.client:
+                        try:
+                            if not account.login_session_saved and await account.client.is_user_authorized():
+                                await account.client.log_out()
+                        finally:
+                            await account.client.disconnect()
+                self.logins.pop(attempt_id, None)
         for user_id, account in list(self.accounts.items()):
             user = await asyncio.to_thread(self.db.user, user_id)
             if not user or user['disabled']:
@@ -340,6 +393,12 @@ class Worker:
                             task = asyncio.create_task(self.process(command))
                             self.tasks.add(task)
                             task.add_done_callback(self.tasks.discard)
+                    if len(self.tasks) < 16:
+                        command = await asyncio.to_thread(self.db.claim_login)
+                        if command:
+                            task = asyncio.create_task(self.process_login(command))
+                            self.tasks.add(task)
+                            task.add_done_callback(self.tasks.discard)
                     await asyncio.wait_for(self.stopping.wait(), timeout=0.5)
                 except asyncio.TimeoutError:
                     pass
@@ -357,6 +416,10 @@ class Worker:
                 for task in pending:
                     task.cancel()
                 await asyncio.gather(*pending, return_exceptions=True)
+            for account in list(self.logins.values()):
+                await account.cancel_qr()
+                if account.client:
+                    await account.client.disconnect()
             await asyncio.gather(*(asyncio.wait_for(account.disconnect(), 35)
                                    for account in self.accounts.values()), return_exceptions=True)
 

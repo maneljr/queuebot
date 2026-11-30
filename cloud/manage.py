@@ -10,9 +10,14 @@ from .settings import Settings
 
 def main():
     parser = argparse.ArgumentParser(description='Configuração do Queuebot (não conecta ao Telegram).')
-    parser.add_argument('command', choices=['generate-key', 'generate-invite', 'init', 'check', 'invite'])
+    parser.add_argument('command', choices=['generate-key', 'generate-invite', 'init', 'check', 'invite', 'customers', 'grant-credits'])
     parser.add_argument('--name', default='Amigo')
+    parser.add_argument('--customer-id')
+    parser.add_argument('--credits', type=int)
+    parser.add_argument('--reference')
     args = parser.parse_args()
+    if args.command == 'grant-credits' and (not args.customer_id or not args.credits or args.credits < 1 or not args.reference):
+        parser.error('Use --customer-id, --credits positivo e --reference unica.')
     if args.command == 'generate-key':
         print(Fernet.generate_key().decode())
         return
@@ -28,6 +33,15 @@ def main():
             print('Tabelas inicializadas com RLS. Nenhuma sessão foi conectada.')
         elif args.command == 'check':
             print('Configuração válida. Worker online: ' + str(db.worker_online()))
+        elif args.command == 'customers':
+            for user in db.list_users():
+                if user['telegram_id']:
+                    print(user['id'], user['name'], '@' + (user['username'] or '-'),
+                          'disponiveis=' + str(user['credits_available']),
+                          'reservados=' + str(user['credits_reserved']))
+        elif args.command == 'grant-credits':
+            db.grant_credits(args.customer_id, args.credits, args.reference)
+            print('Recarga registrada. Saldo disponivel: ' + str(db.customer(args.customer_id)['credits_available']))
         elif args.command == 'invite':
             result = db.invite(args.name)
             print(settings.app_url + '/#invite=' + result['code'])

@@ -34,7 +34,7 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_schema_migration_contains_all_tables_and_rls(self):
         from cloud.database import metadata
-        sql=(ROOT/'supabase'/'migrations'/'20261129105856_queuebot_initial_schema.sql').read_text(encoding='utf-8')
+        sql='\n'.join(p.read_text(encoding='utf-8') for p in sorted((ROOT/'supabase'/'migrations').glob('*.sql')))
         for table in metadata.sorted_tables:
             self.assertIn('CREATE TABLE IF NOT EXISTS '+table.name,sql)
             self.assertIn('ALTER TABLE public.'+table.name+' ENABLE ROW LEVEL SECURITY',sql)

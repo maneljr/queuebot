@@ -30,6 +30,11 @@ class CommandIn(BaseModel):
     data: dict = Field(default_factory=dict)
 
 
+class LoginIn(BaseModel):
+    kind: Literal['qr', 'phone', 'code', 'password']
+    data: dict = Field(default_factory=dict)
+
+
 class PhoneIn(BaseModel):
     model_config = ConfigDict(extra='forbid')
     phone: str = Field(pattern=r'^\+[1-9][0-9]{7,14}$')
@@ -131,6 +136,64 @@ def create_app(settings=None, database=None):
         _, db = environment()
         return {'ok': True, 'worker_online': await asyncio.to_thread(db.worker_online)}
 
+    def set_access(response, token, config):
+        response.set_cookie(COOKIE, token, max_age=7 * 86400, secure=config.production,
+                            httponly=True, samesite='lax', path='/')
+
+    @app.post('/api/login/start')
+    async def login_start(payload: LoginIn, request: Request, response: Response):
+        config, db = environment()
+        if payload.kind not in ('qr','phone'):
+            raise HTTPException(422, 'Escolha QR Code ou telefone para entrar.')
+        data = validate_command(payload)
+        if not await asyncio.to_thread(db.worker_online):
+            raise HTTPException(503, 'O serviço está offline. Aguarde para entrar com Telegram.')
+        ip = request.client.host if request.client else 'unknown'
+        if not await asyncio.to_thread(db.rate_limit, 'login-start:' + ip, 5):
+            raise HTTPException(429, 'Aguarde um minuto para iniciar outro login.')
+        old = request.cookies.get('queuebot_login', '')
+        if old:
+            await asyncio.to_thread(db.cancel_login, old)
+        try:
+            token = await asyncio.to_thread(db.start_login, payload.kind, data)
+        except ValueError as exc:
+            raise HTTPException(429, str(exc)) from None
+        response.set_cookie('queuebot_login', token, max_age=600, secure=config.production,
+                            httponly=True, samesite='lax', path='/api/login')
+        return {'ok': True}
+
+    @app.post('/api/login/action')
+    async def login_action(payload: LoginIn, request: Request):
+        _, db = environment()
+        token = request.cookies.get('queuebot_login', '')
+        if not token:
+            raise HTTPException(401, 'Inicie o login novamente.')
+        if not await asyncio.to_thread(db.rate_limit, 'login-action:' + token, 10):
+            raise HTTPException(429, 'Aguarde um minuto antes de tentar novamente.')
+        data = validate_command(payload)
+        try:
+            await asyncio.to_thread(db.enqueue_login, token, payload.kind, data)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {'ok': True}
+
+    @app.get('/api/login/state')
+    async def login_state(request: Request, response: Response):
+        config, db = environment()
+        token = request.cookies.get('queuebot_login', '')
+        result = await asyncio.to_thread(db.login_state, token)
+        if not result:
+            raise HTTPException(401, 'O login expirou. Comece novamente.')
+        if result['completed']:
+            access = await asyncio.to_thread(db.take_login_access, token)
+            if access:
+                set_access(response, access, config)
+                response.delete_cookie('queuebot_login', path='/api/login')
+            else:
+                # A lost response cannot leak/replay a completed login to another browser.
+                raise HTTPException(401, 'Entre com Telegram novamente.')
+        return result
+
     @app.post('/api/access')
     async def access(payload: AccessIn, request: Request, response: Response):
         config, db = environment()
@@ -162,7 +225,9 @@ def create_app(settings=None, database=None):
         # Um QR so e utilizavel no processo atual; nao mostre login antigo com worker offline.
         if not online:
             status = {'status': 'service_offline'}
+        customer = await asyncio.to_thread(db.customer, user['id'])
         return {'user': {'id': user['id'], 'name': user['name'], 'is_admin': user['is_admin']},
+                'customer': customer,
                 'has_session': bool(account['session_cipher']),
                 'telegram': status, 'rounds': history, 'worker_online': online}
 
@@ -174,6 +239,10 @@ def create_app(settings=None, database=None):
         if not await asyncio.to_thread(db.rate_limit, 'actions:' + user['id'], 30):
             raise HTTPException(429, 'Muitas solicitações. Aguarde um minuto.')
         data = validate_command(payload)
+        if payload.kind == 'arm' and data.get('send'):
+            customer = await asyncio.to_thread(db.customer, user['id'])
+            if (customer and customer['credits_available'] < 1) or (not customer and not user['is_admin']):
+                raise HTTPException(402, 'Você ainda não possui créditos disponíveis. Informe seu ID ao responsável.')
         try:
             command_id = await asyncio.to_thread(db.enqueue, user['id'], payload.kind, data)
         except ValueError:

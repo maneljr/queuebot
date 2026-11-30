@@ -126,21 +126,16 @@ Confira [limites atuais](https://vercel.com/docs/daemons/limits); use uma config
 de plano adequada se depender do serviço em horários definidos. `iad1` pode ser
 trocada depois de medir, mantendo apenas uma região/instância neste piloto.
 
-## 6. Entrar e convidar amigos
+## 6. Cadastrar clientes e conceder créditos
 
-Abra o painel e informe BOOTSTRAP_INVITE_CODE. O banco cria esse administrador
-somente quando ainda não existe outro; mudar a variável não altera o acesso existente.
-Guarde o código em seu gerenciador de senhas. Faça o primeiro teste em grupo controlado.
+Na versão 2, envie o endereço principal do aplicativo. O cliente entra com Telegram
+por QR Code ou telefone e é cadastrado automaticamente, com zero créditos.
+Ele informa o ID de cliente exibido no painel; você concede os créditos manualmente
+no SQL Editor do Supabase. Não é necessário configurar bot adicional no BotFather.
 
-Em **Convidar pessoas**, digite o nome do amigo e clique em **Criar convite**.
-Copie o link exibido e envie diretamente à pessoa. O link só aparece no momento
-da criação; funciona como credencial e não deve ser compartilhado publicamente.
-O segredo fica no fragmento `#invite`, que o navegador remove após abrir a página.
-
-Seu amigo abre o link, conecta o Telegram, escolhe o grupo e prepara a mensagem.
-Pode fechar o navegador após ver **Aguardando abertura** ou **Aguardando novo bloqueio**.
-Ele não precisa descobrir IDs nem editar arquivos. Para remover o acesso, use
-**Revogar acesso**. O worker também tentará encerrar a sessão e o preparo da pessoa.
+Aplique primeiro a migração de clientes/créditos e publique API e Daemon juntos.
+O código BOOTSTRAP_INVITE_CODE continua disponível no acesso administrativo.
+Consulte [CREDITS.md](CREDITS.md) para recargas, reservas e conferência de resultados.
 
 ## Operação e recuperação
 

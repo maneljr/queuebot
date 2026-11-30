@@ -7,6 +7,9 @@ let syncing = false;
 let loadingGroups = false;
 let wasConnected = false;
 let manualPhone = false;
+let loginAttempt = false;
+let loginSyncing = false;
+let authVersion = 0;
 const activeStatuses = new Set(['reserved', 'waiting_open', 'waiting_block']);
 const statusNames = {reserved:'Preparando',waiting_open:'Aguardando abertura',waiting_block:'Aguardando novo bloqueio',confirmed:'Enviado',simulated:'Simulação concluída',expired:'Janela encerrada',cancelled:'Cancelado',disconnected:'Conexão perdida',interrupted:'Interrompido',uncertain:'Confira o histórico',failed:'Não preparado'};
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -42,7 +45,7 @@ function lockUI(value) {
   busy = value;
   $('busyStatus').hidden = !value;
   document.querySelectorAll('button').forEach((button) => {button.disabled = value;});
-  if (!value && current) renderState();
+  if (current) renderState();
 }
 
 async function action(fn) {
@@ -50,7 +53,7 @@ async function action(fn) {
   notify('');
   lockUI(true);
   try { await fn(); }
-  catch (error) { notify(error.message || 'Não foi possível concluir. Tente novamente.'); }
+  catch (error) { if (!error.inline) notify(error.message || 'Não foi possível concluir. Tente novamente.'); }
   finally { lockUI(false); }
 }
 
@@ -66,11 +69,137 @@ async function command(kind, data = {}) {
   throw new Error('Ainda não houve confirmação. Confira o estado atual antes de preparar outro envio.');
 }
 
+function moveConnectionTo(mountId) {
+  const mount = $(mountId);
+  const view = $('connectView');
+  // Re-appending the same subtree blurs its focused input in the browser.
+  if (view.parentElement !== mount) mount.append(view);
+}
+
+function clearPrivateInputs() {
+  $('phone').value = '+55 ';
+  $('loginCode').value = '';
+  $('twoFactor').value = '';
+  $('message').value = '';
+  $('customerId').value = '';
+  $('inviteCode').value = '';
+  $('inviteList').replaceChildren();
+  $('group').replaceChildren(new Option('Atualize seus grupos para começar', ''));
+  $('simulate').checked = false;
+  hidePassword();
+  showPasswordError('');
+}
+
+function showAccess() {
+  $('accessView').hidden = false;
+  $('memberView').hidden = true;
+  $('logout').hidden = true;
+  $('serviceBadge').hidden = true;
+  moveConnectionTo('loginMount');
+  $('connectView').hidden = false;
+  $('connectTitle').textContent = 'Entre com seu Telegram';
+  $('connectLead').textContent = 'Use QR Code ou telefone. No primeiro acesso, seu cadastro é criado com zero créditos.';
+  $('showQr').textContent = 'Entrar por QR Code';
+  $('reconnect').hidden = true;
+}
+
+function renderLogin(state) {
+  // Polling must preserve the user's choice while they type their phone number.
+  if (manualPhone) {
+    loginPanels('phoneForm');
+    return;
+  }
+  const status = state.status;
+  $('loginStatus').classList.toggle('error', status === 'error');
+  if (status === 'qr_ready') {
+    loginPanels('qrArea');
+    if (typeof state.qr_image === 'string' && state.qr_image.startsWith('data:image/png;base64,')) {
+      $('qrImage').src = state.qr_image;
+      $('qrImage').hidden = false;
+    }
+    $('loginStatus').textContent = 'Confirme a conexão no aplicativo Telegram.';
+  } else if (status === 'code_required') {
+    loginPanels('codeForm');
+    $('loginStatus').textContent = 'Digite o código recebido no Telegram.';
+  } else if (status === 'password_required') {
+    loginPanels('passwordForm');
+    $('loginStatus').textContent = 'Digite a senha que você criou no Telegram.';
+  } else if (status === 'qr_expired') {
+    loginPanels('qrArea');
+    $('qrImage').hidden = true;
+    $('qrImage').removeAttribute('src');
+    $('loginStatus').textContent = 'O QR Code expirou. Gere um novo para entrar.';
+  } else if (status === 'error') {
+    if (!$('passwordForm').hidden) {
+      showPasswordError(state.error || 'Não foi possível confirmar a senha. Tente novamente.');
+      $('loginStatus').textContent = '';
+    } else $('loginStatus').textContent = state.error || 'Não foi possível entrar. Tente novamente.';
+  }
+  $('refreshQr').hidden = status !== 'qr_expired';
+}
+
+async function syncLogin({silent=false} = {}) {
+  if (loginSyncing || current) return;
+  loginSyncing = true;
+  const version = authVersion;
+  try {
+    const result = await api('/login/state');
+    if (version !== authVersion) return;
+    loginAttempt = true;
+    if (result.completed) {
+      loginAttempt = false;
+      $('qrImage').removeAttribute('src');
+      $('twoFactor').value = '';
+      hidePassword();
+      showPasswordError('');
+      $('loginCode').value = '';
+      notify('');
+      await sync();
+    } else renderLogin(result.state);
+    return result;
+  } catch (error) {
+    if (error.status === 401) loginAttempt = false;
+    if (version === authVersion && !silent) notify(error.message);
+  } finally { loginSyncing = false; }
+}
+
+async function loginCommand(kind, data = {}) {
+  const starting = !loginAttempt || kind === 'qr' || kind === 'phone';
+  if (starting && kind !== 'qr' && kind !== 'phone') throw new Error('Inicie o login novamente.');
+  await api(starting ? '/login/start' : '/login/action', {method:'POST', data:{kind, data}});
+  loginAttempt = true;
+  $('loginStatus').textContent = 'Aguardando o Telegram…';
+  for (let attempt = 0; attempt < 45; attempt++) {
+    await wait(700);
+    const result = await syncLogin();
+    if (!result) {
+      if (current) return;
+      if (!loginAttempt) throw new Error('O login expirou. Entre com Telegram novamente.');
+      continue;
+    }
+    if (result.completed) return;
+    if (result.command_status === 'failed') throw new Error(result.state.error || 'Não foi possível entrar. Tente novamente.');
+    if (result.command_status === 'done') return;
+  }
+  throw new Error('O Telegram demorou a responder. Aguarde ou inicie o login novamente.');
+}
+
+function telegramCommand(kind, data = {}) {
+  return current ? command(kind, data) : loginCommand(kind, data);
+}
+
 async function sync() {
   if (syncing) return;
   syncing = true;
+  const version = authVersion;
   try {
-    current = await api('/state');
+    const state = await api('/state');
+    if (version !== authVersion) return;
+    current = state;
+    moveConnectionTo('memberLoginMount');
+    $('connectTitle').textContent = 'Conecte seu Telegram';
+    $('connectLead').textContent = 'Use a mesma conta Telegram do seu cadastro para autorizar os envios.';
+    $('showQr').textContent = 'Conectar por QR Code';
     $('accessView').hidden = true;
     $('memberView').hidden = false;
     $('logout').hidden = false;
@@ -83,18 +212,40 @@ async function sync() {
     }
     if (!connected) wasConnected = false;
   } catch (error) {
+    if (version !== authVersion) return;
     if (error.status === 401) {
+      if (current) {
+        authVersion++;
+        groups = [];
+        clearPrivateInputs();
+        manualPhone = false;
+        loginPanels('loginIdle');
+      }
       current = null;
       wasConnected = false;
-      $('accessView').hidden = false;
-      $('memberView').hidden = true;
-      $('logout').hidden = true;
-      $('serviceBadge').hidden = true;
+      showAccess();
     } else { notify(error.message); }
   } finally { syncing = false; }
 }
 
+function showPasswordError(message) {
+  $('passwordError').textContent = message;
+  $('passwordError').hidden = !message;
+  $('twoFactor').setAttribute('aria-invalid', message ? 'true' : 'false');
+}
+
+function hidePassword() {
+  $('twoFactor').type = 'password';
+  $('togglePassword').textContent = 'Mostrar';
+  $('togglePassword').setAttribute('aria-pressed', 'false');
+}
+
 function loginPanels(show) {
+  if (show !== 'passwordForm') {
+    $('twoFactor').value = '';
+    hidePassword();
+    showPasswordError('');
+  }
   ['loginIdle','qrArea','phoneForm','codeForm','passwordForm'].forEach((id) => {$(id).hidden = id !== show;});
 }
 
@@ -105,6 +256,14 @@ function renderState() {
   const connected = telegram.status === 'connected';
   const latest = current.rounds[0];
   const active = Boolean(latest && activeStatuses.has(latest.status));
+  const customer = current.customer;
+  $('creditPanel').hidden = !customer;
+  if (customer) {
+    $('customerId').value = current.user.id;
+    $('creditBalance').textContent = customer.credits_available + (customer.credits_available === 1 ? ' crédito disponível' : ' créditos disponíveis');
+    $('creditReserved').textContent = customer.credits_reserved ? customer.credits_reserved + ' reservado(s) para participações ou conferência' : 'Nenhum crédito reservado';
+    $('creditHelp').textContent = customer.credits_available > 0 ? 'Cada envio confirmado consome 1 crédito. Cancelamentos e janelas sem envio devolvem a reserva. Simulações são gratuitas.' : 'Você ainda não possui créditos disponíveis. Informe seu ID ao responsável. Você pode simular sem gastar créditos.';
+  }
   $('greeting').textContent = 'Olá, ' + current.user.name + '.';
   $('pageLabel').textContent = 'Seu painel de envio';
   $('serviceBadge').classList.toggle('online', online);
@@ -138,7 +297,10 @@ function renderState() {
       $('loginStatus').textContent = 'Este QR Code expirou. Gere um novo para continuar.';
     } else if (telegram.status === 'code_required') loginPanels('codeForm');
     else if (telegram.status === 'password_required') loginPanels('passwordForm');
-    else if (telegram.status === 'service_offline') {
+    else if (telegram.status === 'wrong_account') {
+      loginPanels('loginIdle');
+      $('loginStatus').textContent = 'Conecte a mesma conta Telegram usada para entrar no painel.';
+    } else if (telegram.status === 'service_offline') {
       loginPanels('loginIdle');
       $('loginStatus').textContent = 'O serviço de envio está offline. Aguarde para conectar ou preparar uma mensagem.';
     }
@@ -146,15 +308,35 @@ function renderState() {
     manualPhone = false;
     $('qrImage').removeAttribute('src');
     $('twoFactor').value = '';
+    hidePassword();
+    showPasswordError('');
     $('loginCode').value = '';
     renderRound(latest, active);
   }
   renderHistory();
 }
 
+function renderPrepareAvailability(active) {
+  const simulation = $('simulate').checked;
+  const noCredits = !simulation && current.customer && current.customer.credits_available < 1;
+  const hasGroups = groups.some((group) => group.can_arm);
+  $('armButton').disabled = Boolean(busy || active || !current.worker_online || !hasGroups || noCredits);
+  let reason;
+  if (busy) reason = 'Aguarde a solicitação atual terminar.';
+  else if (active) reason = 'Você já tem uma participação preparada. Cancele antes de preparar outra.';
+  else if (!current.worker_online) reason = 'O serviço de envio está offline. Aguarde a reconexão.';
+  else if (!hasGroups) reason = 'Atualize seus grupos para escolher um grupo disponível.';
+  else if (noCredits) reason = 'Sem créditos disponíveis para envio real. Solicite uma recarga usando seu ID de cliente. Simular é gratuito.';
+  else if (simulation) reason = 'Simulação gratuita: nenhuma mensagem será enviada.';
+  else reason = 'Ao preparar, 1 crédito será reservado. Ele será consumido quando o Telegram confirmar o envio.';
+  $('prepareHint').textContent = reason;
+  $('prepareHint').classList.toggle('needs-credits', Boolean(noCredits && !active));
+  $('armButton').querySelector('span').textContent = active ? 'Envio preparado' : noCredits ? 'Créditos insuficientes' : simulation ? 'Preparar simulação' : 'Preparar envio';
+}
+
 function renderRound(round, active) {
   $('prepareForm').querySelectorAll('input,textarea,select').forEach((input) => {input.disabled = busy || active;});
-  $('armButton').disabled = busy || active || !current.worker_online || !groups.some((group) => group.can_arm);
+  renderPrepareAvailability(active);
   $('refreshGroups').disabled = busy || active;
   $('stopButton').hidden = !active;
   $('stopButton').disabled = busy || !current.worker_online;
@@ -186,7 +368,7 @@ function renderRound(round, active) {
     $('expires').textContent = 'Aguardando até ' + new Date(round.expires_at * 1000).toLocaleTimeString('pt-BR', {hour:'2-digit',minute:'2-digit'}) + ' · ' + round.group_name;
     $('messagePreview').textContent = round.message;
   } else updatePreview();
-  $('armButton').querySelector('span').textContent = active ? 'Envio preparado' : 'Preparar envio';
+
 }
 
 function updatePreview() {
@@ -230,17 +412,24 @@ async function loadGroups() {
   if (loadingGroups) return;
   loadingGroups = true;
   try {
-    const previous = $('group').value;
+    const version = authVersion;
+    const owner = current?.user.id;
     const result = await command('groups');
-    groups = result.groups || [];
+    if (version !== authVersion || current?.user.id !== owner) return;
+    const previous = $('group').value;
+    const nextGroups = result.groups || [];
+    const changed = JSON.stringify(groups) !== JSON.stringify(nextGroups);
+    groups = nextGroups;
     const options = [new Option(groups.length ? 'Selecione um grupo' : 'Nenhum grupo compatível encontrado', '')];
     for (const group of groups) {
       const option = new Option(group.name + (group.can_arm ? '' : ' · conta administradora'), String(group.id));
       option.disabled = !group.can_arm;
       options.push(option);
     }
-    $('group').replaceChildren(...options);
-    if (groups.some((group) => String(group.id) === previous && group.can_arm)) $('group').value = previous;
+    if (changed || $('group').options.length === 1) {
+      $('group').replaceChildren(...options);
+      if (groups.some((group) => String(group.id) === previous && group.can_arm)) $('group').value = previous;
+    }
     $('groupHint').textContent = groups.length ? 'Escolha pelo nome. Grupos em que você administra ficam indisponíveis.' : 'Entre no grupo pelo Telegram e atualize a lista. Grupos comuns antigos podem precisar ser convertidos em supergrupos.';
     renderState();
   } finally { loadingGroups = false; }
@@ -253,7 +442,7 @@ async function loadInvites() {
   for (const user of users) {
     const item = document.createElement('li');
     const name = document.createElement('span');
-    name.textContent = user.name + (user.is_admin ? ' · administrador' : user.disabled ? ' · revogado' : ' · ativo');
+    name.textContent = user.name + (user.is_admin ? ' · administrador' : user.disabled ? ' · revogado' : ' · ativo') + (user.telegram_id ? ' · @' + (user.username || 'sem username') + ' · ' + user.credits_available + ' créditos · ID: ' + user.id : '');
     item.append(name);
     if (!user.disabled && user.id !== current.user.id) {
       const button = document.createElement('button');
@@ -282,31 +471,56 @@ $('accessForm').addEventListener('submit', (event) => {
 });
 $('logout').addEventListener('click', () => action(async () => {
   await api('/logout', {method:'POST'});
+  authVersion++;
+  clearPrivateInputs();
   current = null;
   groups = [];
   $('message').value = '';
-  $('inviteUrl').value = '';
-  $('inviteResult').hidden = true;
+  $('customerId').value = '';
+  loginAttempt = false;
+  manualPhone = false;
+  loginPanels('loginIdle');
   await sync();
 }));
-$('showQr').addEventListener('click', () => action(async () => {manualPhone = false;await command('qr');}));
-$('refreshQr').addEventListener('click', () => action(async () => {await command('qr');}));
+$('showQr').addEventListener('click', () => action(async () => {manualPhone = false;await telegramCommand('qr');}));
+$('refreshQr').addEventListener('click', () => action(async () => {manualPhone = false;await telegramCommand('qr');}));
 $('showPhone').addEventListener('click', () => {manualPhone = true;loginPanels('phoneForm');$('loginStatus').textContent = '';$('phone').focus();});
 $('phoneForm').addEventListener('submit', (event) => {
   event.preventDefault();
-  void action(async () => {await command('phone', {phone:$('phone').value.replace(/[\s()\-]/g, '')});manualPhone = false;await sync();});
+  void action(async () => {manualPhone = false;await telegramCommand('phone', {phone:$('phone').value.replace(/[\s()\-]/g, '')});await sync();});
 });
 $('codeForm').addEventListener('submit', (event) => {
   event.preventDefault();
   const code = $('loginCode').value.trim();
   $('loginCode').value = '';
-  void action(async () => {await command('code', {code});});
+  void action(async () => {await telegramCommand('code', {code});});
 });
 $('passwordForm').addEventListener('submit', (event) => {
   event.preventDefault();
   const password = $('twoFactor').value;
-  $('twoFactor').value = '';
-  void action(async () => {await command('password', {password});});
+  void action(async () => {
+    showPasswordError('');
+    try {
+      await telegramCommand('password', {password});
+      $('twoFactor').value = '';
+      hidePassword();
+    } catch (error) {
+      showPasswordError(error.message || 'Não foi possível confirmar a senha. Tente novamente.');
+      $('twoFactor').focus({preventScroll:true});
+      error.inline = true;
+      throw error;
+    }
+  });
+});
+$('togglePassword').addEventListener('click', () => {
+  const start = $('twoFactor').selectionStart;
+  const end = $('twoFactor').selectionEnd;
+  const visible = $('twoFactor').type === 'password';
+  $('twoFactor').type = visible ? 'text' : 'password';
+  $('togglePassword').textContent = visible ? 'Ocultar' : 'Mostrar';
+  $('togglePassword').setAttribute('aria-pressed', String(visible));
+  $('twoFactor').focus({preventScroll:true});
+  if (start !== null && end !== null) $('twoFactor').setSelectionRange(start, end);
 });
 $('reconnect').addEventListener('click', () => action(async () => {await command('reconnect');}));
 $('refreshGroups').addEventListener('click', () => action(loadGroups));
@@ -317,8 +531,9 @@ $('prepareForm').addEventListener('submit', (event) => {
   void action(async () => {
     const groupId = Number($('group').value);
     if (!groups.some((group) => group.id === groupId && group.can_arm)) throw new Error('Escolha um grupo disponível na lista.');
-    await command('arm', {group_id:groupId, message:$('message').value, seconds:Number($('duration').value), send:!$('simulate').checked});
-    notify($('simulate').checked ? 'Simulação preparada. Nenhuma mensagem será enviada.' : 'Envio preparado. Você pode fechar esta página; o serviço continuará aguardando.', true);
+    const simulation = $('simulate').checked;
+    await command('arm', {group_id:groupId, message:$('message').value, seconds:Number($('duration').value), send:!simulation});
+    notify(simulation ? 'Simulação preparada. Nenhuma mensagem será enviada.' : 'Envio preparado. Você pode fechar esta página; o serviço continuará aguardando.', true);
   });
 });
 $('stopButton').addEventListener('click', () => action(async () => {await command('stop');notify('Preparo encerrado. Confira o resultado no histórico.', true);}));
@@ -330,19 +545,10 @@ $('disconnect').addEventListener('click', () => action(async () => {
   notify('Conta desconectada do Queuebot.', true);
 }));
 $('inviteSection').addEventListener('toggle', () => {if ($('inviteSection').open) void loadInvites().catch((error) => notify(error.message));});
-$('inviteForm').addEventListener('submit', (event) => {
-  event.preventDefault();
-  void action(async () => {
-    const result = await api('/invites', {method:'POST', data:{name:$('friendName').value.trim()}});
-    $('inviteUrl').value = result.url;
-    $('inviteResult').hidden = false;
-    $('friendName').value = '';
-    await loadInvites();
-  });
-});
-$('copyInvite').addEventListener('click', () => action(async () => {
-  try { await navigator.clipboard.writeText($('inviteUrl').value); notify('Link copiado. Compartilhe somente com a pessoa convidada.', true); }
-  catch { $('inviteUrl').focus();$('inviteUrl').select();notify('Selecione e copie o link exibido.'); }
+$('simulate').addEventListener('change', () => {if (current) renderState();});
+$('copyCustomerId').addEventListener('click', () => action(async () => {
+  try { await navigator.clipboard.writeText(current.user.id); notify('ID de cliente copiado.', true); }
+  catch { $('customerId').focus(); $('customerId').select(); notify('Selecione e copie seu ID de cliente.'); }
 }));
 
 async function boot() {
@@ -356,7 +562,8 @@ async function boot() {
       await sync();
     });
   } else await sync();
-  setInterval(() => {if (current && !document.hidden) void sync();}, 3000);
-  document.addEventListener('visibilitychange', () => {if (!document.hidden && current) void sync();});
+  if (!current) await syncLogin({silent:true});
+  setInterval(() => {if (!document.hidden && !busy) {if (current) void sync(); else if (loginAttempt) void syncLogin();}}, 2000);
+  document.addEventListener('visibilitychange', () => {if (!document.hidden) {if (current) void sync(); else if (loginAttempt) void syncLogin();}});
 }
 void boot();

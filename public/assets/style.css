@@ -4,3 +4,32 @@
 @media(min-width:1500px){main{width:100%}}@media(max-width:1150px){.shell{grid-template-columns:210px minmax(0,1fr)}.rail{padding:30px 20px}.brand{font-size:1.4rem}.rail-content{margin-top:60px}.access-layout{gap:30px}.access-form-wrap{padding:28px}.prepare-layout{gap:28px}.configuration{padding:26px}.connect-layout{padding:28px;gap:26px}.login-area{padding-left:24px}.section-heading{align-items:flex-start;gap:8px}.section-heading h2{font-size:1.25rem}}
 @media(max-width:900px){.shell{grid-template-columns:1fr}.rail{position:static;height:auto;min-height:0;padding:18px 24px;flex-direction:row;align-items:center;justify-content:space-between}.rail-content{margin:0}.rail-content p,.rail-bottom,.rail nav a:not(.nav-link){display:none}.rail nav{margin:0}.rail nav .nav-link{background:none;font-size:.8125rem;padding:6px;min-height:40px}.rail nav .nav-link svg{width:18px}.brand{font-size:1.5rem}.brand img{width:30px;height:30px}.topbar{height:76px}.access-layout{min-height:calc(100dvh - 170px);padding:50px 0;gap:40px}.intro h1{font-size:2.6rem}.intro>p{font-size:1rem}.intro-steps{margin:28px 0}.access-form-wrap{padding:30px}.page-heading{padding-top:32px}.prepare-layout{gap:32px}.configuration{padding:26px}}
 @media(max-width:650px){main{padding:0 22px 24px}.rail{padding:16px 22px}.rail nav .nav-link{font-size:0;gap:0}.rail nav .nav-link svg{width:24px;height:24px}.topbar{font-size:.75rem;height:66px}.top-actions{gap:16px}.service-badge{font-size:.6875rem}.service-badge span{max-width:115px;white-space:normal;text-align:right}.topbar .text-button{font-size:.75rem}.access-layout{display:block;padding:32px 0 20px;min-height:0}.intro h1{font-size:2.25rem;margin-bottom:18px}.intro h1 br{display:none}.intro>p{font-size:.9375rem;line-height:1.8}.intro-steps{gap:12px;margin:24px 0}.intro-steps li{font-size:.875rem}.intro .honesty{font-size:.75rem;margin-bottom:30px}.access-form-wrap{padding:26px}.access-symbol{display:none}.access-form-wrap h2{font-size:1.25rem}.page-heading{display:block;padding:30px 0 24px}.page-heading h1{font-size:1.75rem}.page-heading p{font-size:.875rem}.account-name{display:inline-block;margin-top:16px}.connect-layout,.prepare-layout{display:block}.connect-layout{padding:26px}.connect-layout h2{font-size:1.3rem}.lead{font-size:.9375rem}.connection-options{flex-direction:column}.connection-options button{width:100%}.privacy{margin-top:24px}.login-area{margin-top:28px;padding:28px 0 0;border-left:0;border-top:1px solid var(--line);min-height:220px}.configuration{padding:24px}.section-heading{align-items:center;gap:16px}.section-heading h2{font-size:1.2rem}.section-heading .text-button{font-size:.75rem}.field-meta{font-size:.6875rem;line-height:1.65}.live-state{padding:32px 4px 0}.state-illustration{height:36px;margin-bottom:20px}.state-illustration span{height:14px;width:10px}.state-illustration span:nth-child(2){height:24px}.state-illustration span:nth-child(3){height:36px}.state-title{font-size:1.4rem}.state-description{max-width:none}.history-section{margin-top:28px;padding-top:24px}.history-section h2{font-size:1.15rem}td{font-size:.8125rem}.status-tag{font-size:.6875rem}th{font-size:.6875rem}.invite-form{display:block}.invite-form button{margin-top:14px;width:100%}.invite-result{padding:20px}.invite-result>div{display:block}.invite-result button{width:100%;margin-top:12px}.member-footer{align-items:flex-start;font-size:.6875rem}.member-footer .text-button{font-size:.75rem}.busy-status{font-size:.8125rem;width:max-content;text-align:center}}
+
+/* Public registration reuses the established Telegram connection controls. */
+.access-form-wrap .connect-layout{display:block;padding:0;background:none;border-radius:0}
+.access-form-wrap .connection-options{flex-direction:column;margin:22px 0}
+.access-form-wrap .connection-options button{width:100%}
+.access-form-wrap .login-area{border-left:0;border-top:1px solid var(--line);padding:24px 0 0;margin-top:24px;min-height:180px}
+.access-form-wrap .privacy{margin-top:20px}
+.admin-access{margin-top:28px;border-top:1px solid var(--line);padding-top:18px}
+.admin-access summary{cursor:pointer;font-size:.8125rem;color:var(--muted);min-height:44px}
+.admin-access form{margin-top:14px}
+.credit-panel{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:18px 32px;margin:0 0 32px;padding:24px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.credit-balance{display:flex;flex-direction:column;gap:8px;justify-content:center}
+.credit-balance strong{font-size:1.25rem;font-variant-numeric:tabular-nums}
+.credit-balance span,.credit-help{font-size:.8125rem;color:var(--muted);line-height:1.7}
+.customer-reference>div{display:flex;gap:10px}.customer-reference input{min-width:0;font-size:.75rem}.customer-reference button{white-space:nowrap}
+.customer-reference label{font-size:.8125rem;margin-bottom:8px}.credit-help{grid-column:1/-1;margin:0}
+.invite-list li>span{overflow-wrap:anywhere;min-width:0}
+@media(max-width:650px){.credit-panel{grid-template-columns:1fr;gap:20px;padding:22px 0}.customer-reference>div{flex-wrap:wrap}.customer-reference input{flex:1 1 100%}.customer-reference button{width:100%}.access-form-wrap .login-area{min-height:150px}}
+
+.access-form-wrap .login-area:has(#loginIdle:not([hidden])){display:none}
+
+.password-field{display:flex;gap:8px;align-items:stretch}
+.password-field input{min-width:0;flex:1}
+.login-area form .password-visibility{width:auto;flex-shrink:0;margin:0;padding:10px 14px;min-height:50px;font-size:.8125rem}
+.password-error,.login-status.error{color:#962b35;font-weight:750;text-align:left;line-height:1.6}
+.password-error{background:#f9e9ec;padding:12px 14px;border-radius:8px;margin:10px 0 0;font-size:.875rem}
+#twoFactor[aria-invalid=true]{border-color:#962b35;border-width:2px}
+.prepare-hint{font-size:.8125rem;line-height:1.7;color:var(--muted);margin:0 0 16px}
+.prepare-hint.needs-credits{color:#962b35;font-weight:650}

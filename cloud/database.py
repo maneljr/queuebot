@@ -6,7 +6,7 @@ import uuid
 
 from cryptography.fernet import Fernet
 from sqlalchemy import (BigInteger, Boolean, Column, Float, ForeignKey, Integer,
-                        MetaData, String, Table, Text, create_engine, delete,
+                        MetaData, String, Table, Text, CheckConstraint, create_engine, delete,
                         func, insert, select, text, update)
 from sqlalchemy.pool import StaticPool
 
@@ -45,6 +45,36 @@ heartbeat = Table('qb_worker', metadata,
 limits = Table('qb_rate_limits', metadata,
     Column('id', String(96), primary_key=True), Column('hits', Integer, nullable=False),
     Column('expires_at', Float, nullable=False))
+# Separate tables preserve existing users and sessions without rewriting their schema.
+customers = Table('qb_customers', metadata,
+    Column('user_id', String(36), ForeignKey('qb_users.id'), primary_key=True),
+    Column('telegram_id', BigInteger, unique=True, nullable=False),
+    Column('username', String(80)),
+    Column('credits_available', Integer, nullable=False, server_default='0'),
+    Column('credits_reserved', Integer, nullable=False, server_default='0'),
+    CheckConstraint('credits_available >= 0', name='qb_credits_available_nonnegative'),
+    CheckConstraint('credits_reserved >= 0', name='qb_credits_reserved_nonnegative'))
+credit_reservations = Table('qb_credit_reservations', metadata,
+    Column('round_id', String(36), ForeignKey('qb_rounds.id'), primary_key=True),
+    Column('user_id', String(36), ForeignKey('qb_customers.user_id'), nullable=False),
+    Column('status', String(16), nullable=False),
+    CheckConstraint("status IN ('reserved','review','consumed','released')", name='qb_credit_reservation_status'))
+credit_events = Table('qb_credit_events', metadata,
+    Column('id', String(36), primary_key=True),
+    Column('user_id', String(36), ForeignKey('qb_customers.user_id'), nullable=False),
+    Column('round_id', String(36), ForeignKey('qb_rounds.id')),
+    Column('kind', String(24), nullable=False),
+    Column('available_delta', Integer, nullable=False),
+    Column('reserved_delta', Integer, nullable=False),
+    Column('reference', String(160), unique=True, nullable=False),
+    Column('created_at', Float, nullable=False))
+login_attempts = Table('qb_login_attempts', metadata,
+    Column('id', String(36), primary_key=True),
+    Column('token_hash', String(64), unique=True, nullable=False),
+    Column('created_at', Float, nullable=False), Column('expires_at', Float, nullable=False),
+    Column('kind', String(24)), Column('payload_cipher', Text),
+    Column('command_status', String(16), nullable=False), Column('state_cipher', Text),
+    Column('user_id', String(36), ForeignKey('qb_users.id')), Column('access_cipher', Text))
 ACTIVE = ('reserved', 'waiting_open', 'waiting_block')
 
 
@@ -109,7 +139,9 @@ class Database:
     def list_users(self):
         with self.engine.connect() as c:
             return [dict(row) for row in c.execute(select(users.c.id, users.c.name,
-                users.c.is_admin, users.c.disabled).order_by(users.c.created_at)).mappings()]
+                users.c.is_admin, users.c.disabled, customers.c.telegram_id, customers.c.username,
+                customers.c.credits_available, customers.c.credits_reserved).select_from(
+                    users.outerjoin(customers, users.c.id == customers.c.user_id)).order_by(users.c.created_at)).mappings()]
 
     def user(self, user_id):
         with self.engine.connect() as c:
@@ -205,20 +237,228 @@ class Database:
                 status='failed' if error else 'done', payload_cipher=None,
                 result_cipher=self.seal(result) if result is not None else None, error=error))
 
+    def _register_telegram(self, c, telegram_id, name, username=None):
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+        upsert = pg_insert if self.engine.dialect.name == 'postgresql' else sqlite_insert
+        candidate = str(uuid.uuid4())
+        c.execute(insert(users).values(id=candidate, name=name, invite_hash=digest(secrets.token_urlsafe(48)),
+            is_admin=False, disabled=False, created_at=time.time()))
+        statement = upsert(customers).values(user_id=candidate, telegram_id=telegram_id,
+            username=username, credits_available=0, credits_reserved=0)
+        user_id = c.scalar(statement.on_conflict_do_update(index_elements=[customers.c.telegram_id],
+            set_={'username': username}).returning(customers.c.user_id))
+        if user_id != candidate:
+            c.execute(delete(users).where(users.c.id == candidate))
+        user = c.execute(select(users).where(users.c.id == user_id)).mappings().one()
+        if user['disabled']:
+            raise ValueError('Este acesso foi bloqueado. Entre em contato com o responsável.')
+        c.execute(update(users).where(users.c.id == user_id).values(name=name))
+        token = secrets.token_urlsafe(32)
+        c.execute(insert(tokens).values(token_hash=digest(token), user_id=user_id,
+            expires_at=time.time() + 7 * 86400))
+        return user_id, token
+
+    def start_login(self, kind, payload):
+        attempt_id, token = str(uuid.uuid4()), secrets.token_urlsafe(32)
+        with self.engine.begin() as c:
+            c.execute(update(heartbeat).where(heartbeat.c.id == 1).values(seen_at=heartbeat.c.seen_at))
+            count = c.scalar(select(func.count()).select_from(login_attempts).where(
+                login_attempts.c.expires_at > time.time(), login_attempts.c.user_id.is_(None)))
+            if count >= 32:
+                raise ValueError('Há muitos logins em andamento. Aguarde alguns instantes.')
+            c.execute(insert(login_attempts).values(id=attempt_id, token_hash=digest(token),
+                created_at=time.time(), expires_at=time.time() + 600, kind=kind,
+                payload_cipher=self.seal(payload), command_status='pending',
+                state_cipher=self.seal({'status': 'starting'})))
+        return token
+
+    def login_state(self, token):
+        with self.engine.connect() as c:
+            row = c.execute(select(login_attempts).where(login_attempts.c.token_hash == digest(token),
+                login_attempts.c.expires_at > time.time())).mappings().first()
+            if not row:
+                return None
+            return {'state': self.unseal(row['state_cipher']), 'command_status': row['command_status'],
+                    'completed': bool(row['user_id'])}
+
+    def take_login_access(self, token):
+        with self.engine.begin() as c:
+            row = c.execute(select(login_attempts).where(login_attempts.c.token_hash == digest(token),
+                login_attempts.c.expires_at > time.time(), login_attempts.c.user_id.is_not(None))
+                .with_for_update()).mappings().first()
+            if not row or not row['access_cipher']:
+                return None
+            # Return only to the HttpOnly browser cookie, never in JSON.
+            access = self.unseal(row['access_cipher'])
+            c.execute(update(login_attempts).where(login_attempts.c.id == row['id']).values(access_cipher=None))
+            return access
+
+    def cancel_login(self, token):
+        with self.engine.begin() as c:
+            c.execute(update(login_attempts).where(login_attempts.c.token_hash == digest(token)).values(
+                expires_at=0, payload_cipher=None, access_cipher=None))
+
+    def enqueue_login(self, token, kind, payload):
+        with self.engine.begin() as c:
+            result = c.execute(update(login_attempts).where(login_attempts.c.token_hash == digest(token),
+                login_attempts.c.expires_at > time.time(), login_attempts.c.user_id.is_(None),
+                login_attempts.c.command_status.in_(('done','failed'))).values(kind=kind,
+                    payload_cipher=self.seal(payload), command_status='pending'))
+            if not result.rowcount:
+                raise ValueError('Aguarde a solicitação ou inicie o login novamente.')
+
+    def claim_login(self):
+        with self.engine.begin() as c:
+            row = c.execute(select(login_attempts).where(login_attempts.c.command_status == 'pending',
+                login_attempts.c.expires_at > time.time(), login_attempts.c.user_id.is_(None))
+                .order_by(login_attempts.c.created_at).with_for_update(skip_locked=True).limit(1)).mappings().first()
+            if not row:
+                return None
+            c.execute(update(login_attempts).where(login_attempts.c.id == row['id']).values(
+                command_status='running', payload_cipher=None))
+            return {'id': row['id'], 'kind': row['kind'], 'payload': self.unseal(row['payload_cipher'])}
+
+    def save_login_state(self, attempt_id, state):
+        with self.engine.begin() as c:
+            c.execute(update(login_attempts).where(login_attempts.c.id == attempt_id,
+                login_attempts.c.user_id.is_(None)).values(state_cipher=self.seal(state)))
+
+    def finish_login_command(self, attempt_id, error=None):
+        with self.engine.begin() as c:
+            values = {'command_status': 'failed' if error else 'done', 'payload_cipher': None}
+            if error:
+                values['state_cipher'] = self.seal({'status': 'error', 'error': error})
+            c.execute(update(login_attempts).where(login_attempts.c.id == attempt_id,
+                login_attempts.c.user_id.is_(None)).values(**values))
+
+    def login_pending(self, attempt_id):
+        with self.engine.connect() as c:
+            return bool(c.scalar(select(login_attempts.c.id).where(login_attempts.c.id == attempt_id,
+                login_attempts.c.expires_at > time.time(), login_attempts.c.user_id.is_(None))))
+
+    def complete_login(self, attempt_id, telegram_id, name, username, session):
+        if type(telegram_id) is not int or telegram_id <= 0 or not session:
+            raise ValueError('Conta Telegram inválida.')
+        with self.engine.begin() as c:
+            attempt = c.execute(update(login_attempts).where(login_attempts.c.id == attempt_id,
+                login_attempts.c.expires_at > time.time(), login_attempts.c.user_id.is_(None))
+                .values(command_status='done').returning(login_attempts.c.id)).first()
+            if not attempt:
+                raise ValueError('Login expirado. Entre com Telegram novamente.')
+            user_id, token = self._register_telegram(c, telegram_id, name[:80], username)
+            existing = c.execute(select(accounts).where(accounts.c.user_id == user_id)).mappings().first()
+            # Keep an existing sender session/round intact when logging in from another browser.
+            stored = not existing or not existing['session_cipher']
+            if stored:
+                values = {'session_cipher': self.seal(session),
+                    'state_cipher': self.seal({'status':'connected', 'name':name})}
+                if existing:
+                    c.execute(update(accounts).where(accounts.c.user_id == user_id).values(**values))
+                else:
+                    c.execute(insert(accounts).values(user_id=user_id, **values))
+            c.execute(update(login_attempts).where(login_attempts.c.id == attempt_id).values(
+                user_id=user_id, access_cipher=self.seal(token), payload_cipher=None,
+                state_cipher=self.seal({'status':'connected'}), command_status='done'))
+            return stored
+
+    def customer(self, user_id):
+        with self.engine.connect() as c:
+            row = c.execute(select(customers).where(customers.c.user_id == user_id)).mappings().first()
+            return dict(row) if row else None
+
+    def bind_telegram(self, user_id, telegram_id, name=None, username=None):
+        with self.engine.begin() as c:
+            customer = c.execute(select(customers).where(customers.c.user_id == user_id)).mappings().first()
+            if customer:
+                if customer['telegram_id'] != telegram_id:
+                    raise ValueError('Conecte a mesma conta Telegram usada para entrar no painel.')
+                return
+            # Existing administrator/legacy invitations can bind once; zero initial credits.
+            other = c.scalar(select(customers.c.user_id).where(customers.c.telegram_id == telegram_id))
+            if other:
+                raise ValueError('Esta conta Telegram já possui cadastro. Entre pelo botão Telegram.')
+            c.execute(insert(customers).values(user_id=user_id, telegram_id=telegram_id,
+                username=username, credits_available=0, credits_reserved=0))
+
+    def _credit_event(self, c, user_id, kind, available, reserved, reference, round_id=None):
+        c.execute(insert(credit_events).values(id=str(uuid.uuid4()), user_id=user_id, round_id=round_id,
+            kind=kind, available_delta=available, reserved_delta=reserved, reference=reference,
+            created_at=time.time()))
+
+    def grant_credits(self, user_id, amount, reference):
+        if not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0 or not reference:
+            raise ValueError('Informe uma quantidade positiva e uma referência única.')
+        with self.engine.begin() as c:
+            # A write lock also serializes grants, reservations and settlements on SQLite.
+            row = c.execute(update(customers).where(customers.c.user_id == user_id).values(
+                credits_available=customers.c.credits_available).returning(customers.c.user_id)).first()
+            if not row:
+                raise ValueError('Cliente não encontrado.')
+            previous = c.execute(select(credit_events).where(credit_events.c.reference == reference)).mappings().first()
+            if previous:
+                if previous['user_id'] != user_id or previous['available_delta'] != amount or previous['kind'] != 'grant':
+                    raise ValueError('Referência já utilizada para outra operação.')
+                return
+            c.execute(update(customers).where(customers.c.user_id == user_id).values(
+                credits_available=customers.c.credits_available + amount))
+            self._credit_event(c, user_id, 'grant', amount, 0, reference)
+
     def reserve_round(self, user_id, group_id, group_name, message, send, seconds):
         round_id = str(uuid.uuid4())
         with self.engine.begin() as c:
+            customer = c.execute(update(customers).where(customers.c.user_id == user_id).values(
+                credits_available=customers.c.credits_available).returning(customers.c.user_id)).first()
+            user = c.execute(select(users).where(users.c.id == user_id)).mappings().first()
+            if not user or user['disabled']:
+                raise ValueError('Acesso revogado.')
+            # No public customer can bypass billing through a simulation or alternate endpoint.
+            if not customer and not user['is_admin']:
+                raise ValueError('Entre com Telegram e conecte sua conta antes de preparar.')
+            active = c.scalar(select(rounds.c.id).where(rounds.c.user_id == user_id, rounds.c.status.in_(ACTIVE)).limit(1))
+            if active:
+                raise ValueError('Você já tem uma participação preparada.')
+            charge = bool(send and customer)
+            if charge:
+                updated = c.execute(update(customers).where(customers.c.user_id == user_id,
+                    customers.c.credits_available > 0).values(
+                        credits_available=customers.c.credits_available - 1,
+                        credits_reserved=customers.c.credits_reserved + 1))
+                if not updated.rowcount:
+                    raise ValueError('Você ainda não possui créditos disponíveis. Informe seu ID ao responsável.')
             c.execute(insert(rounds).values(id=round_id, user_id=user_id, group_id=group_id,
                 group_name=group_name, message=message, send=send, status='reserved',
                 created_at=time.time(), expires_at=time.time() + seconds))
+            if charge:
+                c.execute(insert(credit_reservations).values(round_id=round_id, user_id=user_id, status='reserved'))
+                self._credit_event(c, user_id, 'reserve', -1, 1, 'reserve:' + round_id, round_id)
         return round_id
+
+    def _settle_credit(self, c, round_id, status):
+        if status in ACTIVE:
+            return
+        # Claim settlement with an atomic conditional write: repeats cannot double charge/refund.
+        target = 'consumed' if status == 'confirmed' else ('review' if status in ('uncertain','interrupted') else 'released')
+        row = c.execute(update(credit_reservations).where(credit_reservations.c.round_id == round_id,
+            credit_reservations.c.status == 'reserved').values(status=target).returning(credit_reservations.c.user_id)).first()
+        if not row:
+            return
+        user_id = row[0]
+        available, reserved = (0, 0) if target == 'review' else ((0, -1) if target == 'consumed' else (1, -1))
+        if target != 'review':
+            c.execute(update(customers).where(customers.c.user_id == user_id).values(
+                credits_available=customers.c.credits_available + available,
+                credits_reserved=customers.c.credits_reserved + reserved))
+        self._credit_event(c, user_id, target, available, reserved, target + ':' + round_id, round_id)
 
     def update_round(self, round_id, *, only_active=False, **values):
         with self.engine.begin() as c:
             query = update(rounds).where(rounds.c.id == round_id)
-            if only_active:
-                query = query.where(rounds.c.status.in_(ACTIVE))
-            c.execute(query.values(**values))
+            # Terminal results are immutable, including when housekeeping retries persistence.
+            query = query.where(rounds.c.status.in_(ACTIVE))
+            changed = c.execute(query.values(**values))
+            if changed.rowcount and 'status' in values:
+                self._settle_credit(c, round_id, values['status'])
 
     def history(self, user_id):
         with self.engine.connect() as c:
@@ -239,10 +479,14 @@ class Database:
 
     def recover(self):
         with self.engine.begin() as c:
+            pending = c.scalars(select(rounds.c.id).where(rounds.c.status.in_(ACTIVE))).all()
             c.execute(update(rounds).where(rounds.c.status.in_(ACTIVE)).values(
-                status='interrupted', error='Serviço reiniciado. Confira o histórico antes de preparar novamente.'))
+                status='interrupted', error='Serviço reiniciado. Crédito reservado para conferência do envio.'))
+            for round_id in pending:
+                self._settle_credit(c, round_id, 'interrupted')
             c.execute(update(commands).where(commands.c.status == 'running').values(
                 status='failed', payload_cipher=None, error='Solicitação interrompida pelo reinício. Tente novamente.'))
+            c.execute(delete(login_attempts))
             # QR e estados de login pendentes nao sobrevivem ao processo.
             c.execute(update(accounts).values(state_cipher=self.seal({'status': 'disconnected'})))
 
@@ -253,6 +497,7 @@ class Database:
                 commands.c.expires_at <= now).values(status='failed', payload_cipher=None,
                 error='Solicitação expirou. Tente novamente.'))
             c.execute(delete(commands).where(commands.c.created_at < now - 86400))
+            c.execute(delete(login_attempts).where(login_attempts.c.expires_at < now))
             c.execute(delete(tokens).where(tokens.c.expires_at < now))
             c.execute(delete(limits).where(limits.c.expires_at < now))
 

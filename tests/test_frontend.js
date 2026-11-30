@@ -1,0 +1,217 @@
+'use strict';
+const assert = require('node:assert/strict');
+const {test} = require('node:test');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+function loginPage() {
+  const nodes = new Map();
+  const document = {activeElement:null, getElementById: node, querySelectorAll: () => [],
+    createDocumentFragment: () => ({append() {}})};
+  function node(id) {
+    if (!nodes.has(id)) nodes.set(id, {
+      hidden: true, value: '', type: 'password', textContent: '', handlers: {}, attributes: {}, children: {}, options: [], selectionStart:0, selectionEnd:0, moves:0, replacements:0,
+      classList: {toggle() {}},
+      addEventListener(event, fn) {this.handlers[event] = fn;},
+      focus() {document.activeElement = this;},
+      setSelectionRange(start,end) {this.selectionStart = start; this.selectionEnd = end;},
+      append(child) {child.parentElement = this; child.moves++; document.activeElement = null;},
+      replaceChildren(...items) {this.options = items; this.replacements++;},
+      querySelectorAll() {return [];},
+      closest() {return node("live-state");},
+      removeAttribute(name) {delete this.attributes[name];},
+      setAttribute(name, value) {this.attributes[name] = value;},
+      querySelector(selector) {return this.children[selector] ||= {textContent:''};},
+    });
+    return nodes.get(id);
+  }
+  const context = vm.createContext({
+    document,
+    Option: class {constructor(text,value) {this.text=text; this.value=value;}},
+    setTimeout, clearTimeout,
+  });
+  const source = fs.readFileSync(path.join(__dirname, '../public/assets/app.js'), 'utf8');
+  vm.runInContext(source.replace('void boot();', ''), context);
+  return {node, document, run: (code) => vm.runInContext(code, context)};
+}
+
+test('switching to phone survives repeated QR status updates without losing typed input', () => {
+  const page = loginPage();
+  page.run("renderLogin({status:'qr_ready', qr_image:'data:image/png;base64,test'})");
+  assert.equal(page.node('qrArea').hidden, false);
+  page.node('showPhone').handlers.click();
+  page.node('phone').value = '+55 31 99999-9999';
+  for (const status of ['qr_ready', 'qr_expired', 'password_required']) {
+    page.run(`renderLogin({status:'${status}'})`);
+    assert.equal(page.node('phoneForm').hidden, false);
+    assert.equal(page.node('qrArea').hidden, true);
+    assert.equal(page.node('phone').value, '+55 31 99999-9999');
+  }
+});
+
+test('submitting phone releases the form so polling can show the confirmation code', async () => {
+  const page = loginPage();
+  page.node('showPhone').handlers.click();
+  page.node('phone').value = '+55 (31) 99999-9999';
+  page.run(`telegramCommand = async (kind, data) => {
+    if (kind !== 'phone' || data.phone !== '+5531999999999') throw new Error('Wrong request');
+    if (manualPhone) throw new Error('Phone editing still blocks the next step');
+    renderLogin({status:'code_required'});
+  }; sync = async () => {};`);
+  page.node('phoneForm').handlers.submit({preventDefault() {}});
+  await new Promise(setImmediate);
+  assert.equal(page.node('codeForm').hidden, false);
+  assert.equal(page.node('phoneForm').hidden, true);
+  assert.equal(page.node('notice').textContent, '');
+});
+
+test('choosing QR again clears the phone selection', async () => {
+  const page = loginPage();
+  page.node('showPhone').handlers.click();
+  page.run("telegramCommand = async () => renderLogin({status:'qr_ready', qr_image:'data:image/png;base64,test'});");
+  await page.node('showQr').handlers.click();
+  assert.equal(page.node('qrArea').hidden, false);
+  assert.equal(page.node('phoneForm').hidden, true);
+});
+
+
+test('password failure is inline, marks the field and preserves input for correction', async () => {
+  const page = loginPage();
+  page.run("loginPanels('passwordForm'); telegramCommand = async () => {throw new Error('Senha de duas etapas incorreta. Tente novamente.');};");
+  page.node('twoFactor').value = 'test-only-password';
+  page.node('passwordForm').handlers.submit({preventDefault() {}});
+  await new Promise(setImmediate);
+  assert.equal(page.node('passwordError').hidden, false);
+  assert.match(page.node('passwordError').textContent, /Senha de duas etapas incorreta/);
+  assert.equal(page.node('twoFactor').attributes['aria-invalid'], 'true');
+  assert.equal(page.node('twoFactor').value, 'test-only-password');
+  assert.equal(page.node('notice').textContent, '');
+});
+
+test('password visibility toggle preserves value and resets when leaving the form', () => {
+  const page = loginPage();
+  page.run("loginPanels('passwordForm')");
+  page.node('twoFactor').value = 'test-only-password';
+  page.node('togglePassword').handlers.click();
+  assert.equal(page.node('twoFactor').type, 'text');
+  assert.equal(page.node('togglePassword').attributes['aria-pressed'], 'true');
+  assert.equal(page.node('togglePassword').textContent, 'Ocultar');
+  page.node('togglePassword').handlers.click();
+  assert.equal(page.node('twoFactor').type, 'password');
+  assert.equal(page.node('twoFactor').value, 'test-only-password');
+  page.run("loginPanels('phoneForm')");
+  assert.equal(page.node('twoFactor').value, '');
+  assert.equal(page.node('togglePassword').attributes['aria-pressed'], 'false');
+});
+
+test('zero credits explains the real-send block while free simulation stays available', () => {
+  const page = loginPage();
+  page.run("current = {worker_online:true, customer:{credits_available:0}}; groups = [{can_arm:true}];");
+  page.node('simulate').checked = false;
+  page.run('renderPrepareAvailability(false)');
+  assert.equal(page.node('armButton').disabled, true);
+  assert.match(page.node('prepareHint').textContent, /Sem créditos disponíveis/);
+  assert.equal(page.node('armButton').querySelector('span').textContent, 'Créditos insuficientes');
+  page.node('simulate').checked = true;
+  page.run('renderPrepareAvailability(false)');
+  assert.equal(page.node('armButton').disabled, false);
+  assert.equal(page.node('armButton').querySelector('span').textContent, 'Preparar simulação');
+  page.node('simulate').checked = false;
+  page.run('current.customer.credits_available = 2; renderPrepareAvailability(false)');
+  assert.equal(page.node('armButton').disabled, false);
+  assert.match(page.node('prepareHint').textContent, /1 crédito será reservado/);
+});
+
+
+function memberState(status) {
+  return {worker_online:true, telegram:{status}, user:{id:'customer-1',name:'Ana',is_admin:false},
+    customer:{credits_available:2,credits_reserved:0}, has_session:true, rounds:[]};
+}
+
+test('repeated authenticated polling keeps focus, text and caret in every login input', async () => {
+  for (const [status, input] of [['password_required','twoFactor'],['code_required','loginCode'],['disconnected','phone']]) {
+    const page = loginPage();
+    page.run(`api = async () => (${JSON.stringify(memberState(status))}); manualPhone = ${input === 'phone'};`);
+    await page.run('sync()');
+    page.node(input).value = 'typed-test-input';
+    page.node(input).selectionStart = 3;
+    page.node(input).selectionEnd = 3;
+    page.node(input).focus();
+    const moves = page.node('connectView').moves;
+    await page.run('sync()');
+    await page.run('sync()');
+    assert.equal(page.node('connectView').moves,moves);
+    assert.equal(page.document.activeElement,page.node(input));
+    assert.equal(page.node(input).value,'typed-test-input');
+    assert.equal(page.node(input).selectionStart,3);
+  }
+});
+
+test('polling preserves draft message, selected group, duration and simulation choice', async () => {
+  const page = loginPage();
+  page.run(`api = async () => (${JSON.stringify(memberState('connected'))}); wasConnected = true; groups = [{id:-1001,can_arm:true}];`);
+  await page.run('sync()');
+  page.node('message').value = 'Minha mensagem em edicao';
+  page.node('group').value = '-1001';
+  page.node('duration').value = '7200';
+  page.node('simulate').checked = true;
+  page.node('message').focus();
+  await page.run('sync()');
+  await page.run('sync()');
+  assert.equal(page.document.activeElement,page.node('message'));
+  assert.equal(page.node('message').value,'Minha mensagem em edicao');
+  assert.equal(page.node('group').value,'-1001');
+  assert.equal(page.node('duration').value,'7200');
+  assert.equal(page.node('simulate').checked,true);
+});
+
+test('a response from before logout cannot restore the previous customer', async () => {
+  const page = loginPage();
+  page.run('var pending; api = () => new Promise(resolve => {pending = resolve;});');
+  const syncing = page.run('sync()');
+  page.run(`authVersion++; current = null; pending(${JSON.stringify(memberState('connected'))});`);
+  await syncing;
+  assert.equal(page.run('current'),null);
+  assert.equal(page.node('connectView').moves,0);
+});
+
+test('refresh groups preserves a selection changed while the request was pending', async () => {
+  const page = loginPage();
+  page.run(`current = ${JSON.stringify(memberState('connected'))}; command = async () => {
+    $('group').value = '-1002';
+    return {groups:[{id:-1001,name:'Grupo A',can_arm:true},{id:-1002,name:'Grupo B',can_arm:true}]};
+  };`);
+  page.node('group').value = '-1001';
+  await page.run('loadGroups()');
+  assert.equal(page.node('group').value,'-1002');
+});
+
+test('unchanged group options are not replaced while the user is selecting', async () => {
+  const page = loginPage();
+  page.run(`current = ${JSON.stringify(memberState('connected'))};
+    groups = [{id:-1001,name:'Grupo A',can_arm:true}]; command = async () => ({groups});`);
+  page.node('group').options = [{value:''},{value:'-1001'}];
+  await page.run('loadGroups()');
+  assert.equal(page.node('group').replacements,0);
+});
+
+test('show password returns focus and preserves the insertion point', () => {
+  const page = loginPage();
+  page.node('twoFactor').value = 'test-only-password';
+  page.node('twoFactor').selectionStart = 4;
+  page.node('twoFactor').selectionEnd = 4;
+  page.node('togglePassword').handlers.click();
+  assert.equal(page.document.activeElement,page.node('twoFactor'));
+  assert.equal(page.node('twoFactor').selectionStart,4);
+  assert.equal(page.node('twoFactor').value,'test-only-password');
+});
+
+test('busy state locks preparation inputs and restores server restrictions afterwards', () => {
+  const page = loginPage();
+  page.run(`current = ${JSON.stringify(memberState('connected'))}; current.worker_online = false;`);
+  page.run('lockUI(true); lockUI(false)');
+  assert.equal(page.node('showQr').disabled,true);
+  assert.equal(page.node('armButton').disabled,true);
+  assert.match(page.node('prepareHint').textContent,/offline/);
+});

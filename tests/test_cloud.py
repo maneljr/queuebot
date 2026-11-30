@@ -242,6 +242,8 @@ class AccountTests(unittest.IsolatedAsyncioTestCase):
         outer = self
         self.records = []
         class DB:
+            def bind_telegram(self, user_id, telegram_id, name=None, username=None):
+                pass
             def save_account(self, user_id, **values):
                 outer.records.append(values)
         class QR:
