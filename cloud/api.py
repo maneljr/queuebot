@@ -17,6 +17,8 @@ from .contact import CONSENT_TEXT, CONSENT_VERSION
 from .admin_routes import install_admin
 
 COOKIE = 'queuebot_access'
+# Also enforce these when hosted outside Vercel.
+SECURITY_HEADERS = {'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"}
 
 
 class AccessIn(BaseModel):
@@ -126,8 +128,8 @@ def create_app(settings=None, database=None):
         response = await call_next(request)
         if request.url.path.startswith('/api/'):
             response.headers['Cache-Control'] = 'no-store, private'
-        response.headers['X-Content-Type-Options'] = 'nosniff'
-        response.headers['Referrer-Policy'] = 'no-referrer'
+        for name, value in SECURITY_HEADERS.items():
+            response.headers[name] = value
         return response
 
     @app.exception_handler(RequestValidationError)

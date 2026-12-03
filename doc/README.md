@@ -4,13 +4,15 @@ Painel privado para preparar uma mensagem da sua conta Telegram e enviá-la uma
 única vez quando o grupo liberar o envio. Seus amigos entram por convite, conectam
 o Telegram e escolhem o grupo pelo nome. Não precisam instalar Python ou copiar IDs.
 
-**Deploy: Vercel + Daemon contínuo + PostgreSQL do Supabase.** As Functions atendem
+**Deploy no Droplet: [DROPLET.md](DROPLET.md), com Docker Compose, HTTPS e Supabase.**
+
+A configuração anterior da Vercel continua disponível: Vercel Functions + Daemon contínuo + PostgreSQL. As Functions atendem
 o painel; o Daemon mantém as conexões MTProto. Não é necessário manter o navegador
 ou o computador dos participantes ligado depois que o preparo for confirmado.
 
 ## Publicar
 
-Siga [DEPLOY.md](DEPLOY.md). Estão incluídos `vercel.json`, `Dockerfile.worker`,
+Para o Droplet, siga [DROPLET.md](DROPLET.md). Para a configuração anterior da Vercel, siga [DEPLOY.md](DEPLOY.md). Estão incluídos `vercel.json`, `Dockerfile.worker`,
 exemplo de variáveis, dependências fixadas, testes e workflow de CI do GitHub.
 Os Daemons são uma funcionalidade beta da Vercel e possuem quotas/cobrança de
 execução contínua. Confira a disponibilidade e os limites do seu plano antes de

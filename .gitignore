@@ -125,3 +125,7 @@ Desktop.ini
 
 # Relatorios privados de diagnostico controlado.
 queue-probe-*.json
+
+# Configuracao real do Droplet fica fora do Git.
+runtime.env
+deploy.env

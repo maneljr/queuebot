@@ -53,6 +53,15 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(state.json()['user']['is_admin'])
         self.assertIn('no-store', state.headers['cache-control'])
 
+    def test_security_headers_do_not_depend_on_vercel_proxy(self):
+        import json
+        expected=json.loads((Path(__file__).parents[1]/'vercel.json').read_text())['headers'][0]['headers']
+        for path in ('/', '/api/health', '/assets/app.js'):
+            response=self.client.get(path)
+            self.assertEqual(response.status_code,200)
+            for header in expected:
+                self.assertEqual(response.headers[header['key']],header['value'])
+
     def test_csrf_and_foreign_origin_rejected(self):
         self.assertEqual(self.client.post('/api/access', json={'code':self.admin_code}).status_code, 403)
         foreign = {**self.headers, 'Origin': 'https://outro.example'}

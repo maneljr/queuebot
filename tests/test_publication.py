@@ -5,7 +5,7 @@ from scripts.check_secrets import private_path, scan_content
 
 class PublicationTests(unittest.TestCase):
     def test_force_added_private_files_are_rejected(self):
-        for path in ('.env', '.env.cloud', 'data/metrics.csv', 'private/access.json',
+        for path in ('runtime.env', 'deploy/deploy.env', '.env', '.env.cloud', 'data/metrics.csv', 'private/access.json',
                      'sessions/account.session', 'backup/session.sqlite3', 'service-account-prod.json',
                      '.vercel/project.json', 'doc/SUPABASE.md', 'doc/versions/old/README.md'):
             with self.subTest(path=path):

@@ -16,7 +16,7 @@ LOCAL_DOCS = {'doc/supabase.md', 'doc/validation.md', 'doc/product.md', 'doc/des
 PRIVATE_DIRS = {'data', 'versions', 'work', 'outputs', 'sessions', '.sessions',
                 'runtime', 'storage', 'private', '.private', 'secrets', '.secrets',
                 'logs', 'backup', 'backups', 'exports', '.vercel', '.supabase', '.terraform'}
-PRIVATE_NAMES = {'.env', '.envrc', '.flaskenv', '.netrc', '_netrc', '.npmrc', '.pypirc',
+PRIVATE_NAMES = {'runtime.env', 'deploy.env', '.env', '.envrc', '.flaskenv', '.netrc', '_netrc', '.npmrc', '.pypirc',
                  '.pgpass', '.pg_service.conf', 'session.txt', 'string_session.txt'}
 PRIVATE_GLOBS = ('*.session*', '*.sqlite*', '*.db', '*.db-*', '*.pem', '*.key',
                  '*.p12', '*.pfx', '*.jks', '*.keystore', 'id_rsa*', 'id_ed25519*',

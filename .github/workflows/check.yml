@@ -21,3 +21,26 @@ jobs:
       - run: node --check public/assets/admin.js
       - run: node --test tests/test_frontend.js
       - run: node --test tests/test_admin_frontend.js
+
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Telegram worker
+        run: docker build -f Dockerfile.worker -t queuebot-worker:ci .
+      - name: Check worker imports and native crypto without network
+        run: >-
+          docker run --rm --network none --entrypoint python queuebot-worker:ci
+          -c "import cloud.worker; from cloud.crypto_backend import crypto_backend; assert crypto_backend() == 'cryptg'"
+      - name: Build web service
+        run: docker build -f Dockerfile.web -t queuebot-web:ci .
+      - name: Check packaged web service without network or real accounts
+        run: >-
+          docker run --rm --network none
+          -v "$PWD/scripts/container_smoke.py:/tmp/container_smoke.py:ro"
+          --entrypoint python queuebot-web:ci /tmp/container_smoke.py
+      - name: Validate HTTPS proxy configuration without requesting certificates
+        run: >-
+          docker run --rm --network none -e QUEUEBOT_DOMAIN=example.com
+          -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro"
+          caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile

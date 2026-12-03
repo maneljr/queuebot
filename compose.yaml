@@ -1,0 +1,102 @@
+name: queuebot
+
+x-runtime: &runtime
+  env_file:
+    - path: ${QUEUEBOT_ENV_FILE:?Configure QUEUEBOT_ENV_FILE no arquivo de deploy}
+      format: raw
+  environment: &production
+    APP_ENV: production
+    PUBLIC_APP_URL: https://${QUEUEBOT_DOMAIN:?Configure QUEUEBOT_DOMAIN no arquivo de deploy}
+    VERCEL: ""
+    VERCEL_ENV: ""
+  init: true
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  web:
+    <<: *runtime
+    image: queuebot-web:${QUEUEBOT_IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    environment:
+      <<: *production
+      # Only Caddy shares this network; this port is never published on the host.
+      FORWARDED_ALLOW_IPS: "*"
+    expose:
+      - "8080"
+    networks:
+      - frontend
+    stop_grace_period: 30s
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=5).read()"]
+      interval: 15s
+      timeout: 7s
+      retries: 4
+      start_period: 20s
+
+  worker:
+    <<: *runtime
+    image: queuebot-worker:${QUEUEBOT_IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    # Default 'up' cannot accidentally start a second production worker.
+    profiles:
+      - telegram
+    networks:
+      - telegram
+    stop_grace_period: 90s
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      QUEUEBOT_DOMAIN: ${QUEUEBOT_DOMAIN:?Configure QUEUEBOT_DOMAIN no arquivo de deploy}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - frontend
+    depends_on:
+      web:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  frontend:
+  telegram:
+
+volumes:
+  caddy_data:
+  caddy_config:

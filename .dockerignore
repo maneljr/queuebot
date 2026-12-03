@@ -6,5 +6,9 @@
 !permissions.py
 !local_config.py
 !Dockerfile.worker
+!Dockerfile.web
+!app.py
+!public/
+!public/**
 **/__pycache__
 **/*.pyc
