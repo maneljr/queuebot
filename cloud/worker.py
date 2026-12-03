@@ -56,12 +56,105 @@ class Account:
         self.code_hash = None
         self.me = None
         self.runner = None
+        self.admin_block_id = None
+        self.connection_task = None
+        self.closing = False
+        self.recovery_notice = None
+        self.recovery_delays = (2, 5, 15)
 
     async def state(self, status, **values):
         if self.onboarding:
             await asyncio.to_thread(self.db.save_login_state, self.user_id, {'status': status, **values})
         else:
             await asyncio.to_thread(self.db.save_account, self.user_id, state={'status': status, **values})
+
+    def observe_connection(self, *, watch=True):
+        """Consume Telethon's disconnect future even during login/failed connects."""
+        if not self.client:
+            return
+        future = getattr(self.client, 'disconnected', None)
+        if future is None:
+            return
+        def consume(done):
+            if not done.cancelled():
+                done.exception()
+        future.add_done_callback(consume)
+        if not watch:
+            return
+        previous = self.connection_task
+        if previous and previous is not asyncio.current_task() and not previous.done():
+            previous.cancel()
+        self.connection_task = asyncio.create_task(self.watch_connection(self.client, future))
+        # The monitor itself must never leave an unobserved exception either.
+        self.connection_task.add_done_callback(consume)
+
+    async def stop_connection_watch(self):
+        task, self.connection_task = self.connection_task, None
+        if task and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def recovery_user_allowed(self):
+        user = await asyncio.to_thread(self.db.user, self.user_id)
+        return bool(user and not user['disabled']
+                    and user.get('admin_block_id') == self.admin_block_id)
+
+    async def watch_connection(self, client, future):
+        try:
+            try:
+                await asyncio.shield(future)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass  # Connection errors are handled below, without logging secrets.
+            async with self.lock:
+                if self.client is not client or self.closing or self.login_completed or client.is_connected():
+                    return
+                was_authorized = self.me is not None and not self.onboarding
+                self.me = None
+                self.recovery_notice = 'Conexão restabelecida. O preparo anterior não foi retomado; confira o histórico antes de preparar outro.'
+                # Stop waits for an in-flight sender: confirmed/uncertain are never rewritten.
+                if self.runner:
+                    await self.runner.stop('disconnected')
+                await self.state('disconnected', error='A conexão com o Telegram caiu. Nenhum envio será repetido automaticamente.')
+                print(f'Telegram desconectado; conta={self.user_id}; rodada nao rearmada.', flush=True)
+                if not was_authorized:
+                    return
+            for attempt, delay in enumerate(self.recovery_delays, 1):
+                await asyncio.sleep(delay)
+                async with self.lock:
+                    if self.client is not client or self.closing:
+                        return
+                    if client.is_connected() and self.me is not None:
+                        return  # A manual command already restored this connection.
+                    if not await self.recovery_user_allowed():
+                        return
+                    await self.state('reconnecting', attempt=attempt,
+                        error=f'A conexão caiu. Tentando reconectar ({attempt}/{len(self.recovery_delays)}). O preparo anterior não será retomado.')
+                    try:
+                        await asyncio.wait_for(self.require_authorized(), 30)
+                        # ensure_client installs the monitor for the NEW transport.
+                        return
+                    except asyncio.CancelledError:
+                        raise
+                    except (errors.SessionRevokedError, errors.AuthKeyUnregisteredError,
+                            errors.AuthKeyDuplicatedError, errors.UserDeactivatedError, ValueError):
+                        self.me = None
+                        await client.disconnect()
+                        await self.state('disconnected', error='Não foi possível autorizar a sessão. Conecte sua conta novamente.')
+                        return
+                    except Exception:
+                        self.me = None
+                        await client.disconnect()
+            async with self.lock:
+                if self.client is client and not self.closing:
+                    await self.state('disconnected', error='Não foi possível recuperar a conexão após três tentativas. Use Retomar conexão ou conecte novamente. O preparo anterior não foi retomado.')
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # A database/control failure must not terminate the worker or expose payloads.
+            print(f'Falha no controle da conexao; conta={self.user_id}; reconexao automatica encerrada.', flush=True)
+
 
     async def ensure_client(self):
         if self.client is None:
@@ -72,7 +165,21 @@ class Account:
                 auto_reconnect=False, flood_sleep_threshold=0, sequential_updates=True,
                 raise_last_call_error=True, device_model='Queuebot', app_version='2.0')
         if not self.client.is_connected():
-            await asyncio.wait_for(self.client.connect(), 15)
+            self.closing = False
+            if self.me is not None:
+                self.me = None
+                self.recovery_notice = 'Conexão restabelecida. O preparo anterior não foi retomado; confira o histórico antes de preparar outro.'
+                if self.runner:
+                    await self.runner.stop('disconnected')
+                await self.state('disconnected', error='A conexão caiu. O preparo anterior foi encerrado.')
+            # Observe the future before another connect replaces its transport generation.
+            self.observe_connection(watch=False)
+            try:
+                await asyncio.wait_for(self.client.connect(), 15)
+            except BaseException:
+                self.observe_connection(watch=False)
+                raise
+            self.observe_connection()
         return self.client
 
     async def authorized(self):
@@ -100,7 +207,8 @@ class Account:
             raise
         self.client._request_retries = 0  # Telethon 1.45.0: sem retry de RPC em rodadas.
         await asyncio.to_thread(self.db.save_account, self.user_id,
-            state={'status': 'connected', 'name': self.me.first_name or 'Conta conectada'},
+            state={'status': 'connected', 'name': self.me.first_name or 'Conta conectada',
+                   **({'notice': self.recovery_notice} if self.recovery_notice else {})},
             session=StringSession.save(self.client.session))
 
     async def require_authorized(self):
@@ -237,6 +345,8 @@ class Account:
             raise ValueError('Ação não disponível.')
 
     async def disconnect(self, revoke=False):
+        self.closing = True
+        await self.stop_connection_watch()
         await self.cancel_qr()
         if self.runner:
             await self.runner.stop('cancelled' if revoke else 'interrupted')
@@ -248,6 +358,8 @@ class Account:
                 await self.client.log_out()
             await asyncio.to_thread(self.db.save_account, self.user_id,
                                    state={'status': 'disconnected'}, clear_session=True)
+        self.closing = True
+        await self.stop_connection_watch()
         if self.client:
             await self.client.disconnect()
         self.client, self.me, self.phone, self.code_hash = None, None, None, None
@@ -314,7 +426,16 @@ class Worker:
             user = await asyncio.to_thread(self.db.user, command['user_id'])
             if not user or user['disabled']:
                 raise ValueError('Acesso revogado.')
-            account = self.accounts.setdefault(command['user_id'], Account(command['user_id'], self.db, self.settings))
+            account = self.accounts.get(command['user_id'])
+            if account and account.admin_block_id != user.get('admin_block_id'):
+                async with account.lock:
+                    await account.disconnect(revoke=True)
+                self.accounts.pop(command['user_id'], None)
+                account = None
+            if account is None:
+                account = Account(command['user_id'], self.db, self.settings)
+                account.admin_block_id = user.get('admin_block_id')
+                self.accounts[command['user_id']] = account
             result = await account.execute(command['kind'], command['payload'])
             await asyncio.to_thread(self.db.finish_command, command['id'], result=result)
         except Exception as exc:
@@ -346,6 +467,8 @@ class Worker:
         for attempt_id, account in list(self.logins.items()):
             if account.login_completed or not await asyncio.to_thread(self.db.login_pending, attempt_id):
                 async with account.lock:
+                    account.closing = True
+                    await account.stop_connection_watch()
                     await account.cancel_qr()
                     if account.client:
                         try:
@@ -356,7 +479,7 @@ class Worker:
                 self.logins.pop(attempt_id, None)
         for user_id, account in list(self.accounts.items()):
             user = await asyncio.to_thread(self.db.user, user_id)
-            if not user or user['disabled']:
+            if not user or user['disabled'] or account.admin_block_id != user.get('admin_block_id'):
                 async with account.lock:
                     try:
                         await account.disconnect(revoke=True)
@@ -422,6 +545,8 @@ class Worker:
                     task.cancel()
                 await asyncio.gather(*pending, return_exceptions=True)
             for account in list(self.logins.values()):
+                account.closing = True
+                await account.stop_connection_watch()
                 await account.cancel_qr()
                 if account.client:
                     await account.client.disconnect()

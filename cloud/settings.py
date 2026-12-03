@@ -1,6 +1,7 @@
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 from dotenv import load_dotenv
@@ -19,6 +20,24 @@ class Settings:
     production: bool = False
     bootstrap_code: str = ''
     signup_credits: int = 15
+
+    def allows_origin(self, origin):
+        if origin.rstrip('/') == self.app_url:
+            return True
+        if self.production:
+            return False
+        # Only development loopback aliases on the configured HTTP port.
+        # Never trust Host/X-Forwarded-Host or allow arbitrary local ports.
+        try:
+            source, target = urlsplit(origin), urlsplit(self.app_url)
+            loopback = {'localhost', '127.0.0.1', '::1'}
+            return (source.scheme == target.scheme == 'http'
+                and source.hostname in loopback and target.hostname in loopback
+                and (source.port or 80) == (target.port or 80)
+                and source.username is None and source.password is None
+                and source.path in ('', '/') and not source.query and not source.fragment)
+        except ValueError:
+            return False
 
     @classmethod
     def load(cls, *, worker=False):

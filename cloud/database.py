@@ -93,6 +93,12 @@ login_contact_choices = Table('qb_login_contact_choices', metadata,
     Column('attempt_id', String(36), ForeignKey('qb_login_attempts.id', ondelete='CASCADE'), primary_key=True),
     Column('consent', Boolean, nullable=False), Column('chosen_at', Float, nullable=False),
     Column('consent_version', String(32), nullable=False), Column('consent_text', Text, nullable=False))
+admin_audit = Table('qb_admin_audit', metadata,
+    Column('id', String(36), primary_key=True),
+    Column('actor_id', String(36), ForeignKey('qb_users.id'), nullable=False),
+    Column('target_id', String(36), ForeignKey('qb_users.id'), nullable=False),
+    Column('action', String(32), nullable=False), Column('reference', String(160), unique=True, nullable=False),
+    Column('details', Text, nullable=False), Column('created_at', Float, nullable=False))
 ACTIVE = ('reserved', 'waiting_open', 'waiting_block')
 
 
@@ -167,7 +173,12 @@ class Database:
     def user(self, user_id):
         with self.engine.connect() as c:
             row = c.execute(select(users).where(users.c.id == user_id)).mappings().first()
-            return dict(row) if row else None
+            if not row:
+                return None
+            result = dict(row)
+            result['admin_block_id'] = c.scalar(select(admin_audit.c.id).where(admin_audit.c.target_id == user_id,
+                admin_audit.c.action == 'access', admin_audit.c.details.contains('"blocked": true')).order_by(admin_audit.c.created_at.desc(), admin_audit.c.id.desc()).limit(1))
+            return result
 
     def access(self, code):
         with self.engine.begin() as c:

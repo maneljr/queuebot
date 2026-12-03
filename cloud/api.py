@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from .database import Database
 from .settings import ROOT, Settings
 from .contact import CONSENT_TEXT, CONSENT_VERSION
+from .admin_routes import install_admin
 
 COOKIE = 'queuebot_access'
 
@@ -104,7 +105,7 @@ def create_app(settings=None, database=None):
 
     async def administrator(user=Depends(current_user)):
         if not user['is_admin']:
-            raise HTTPException(403, 'Apenas o administrador pode gerenciar convites.')
+            raise HTTPException(403, 'Esta área é exclusiva de administradores.')
         return user
 
     @app.middleware('http')
@@ -118,7 +119,7 @@ def create_app(settings=None, database=None):
             except HTTPException as exc:
                 return JSONResponse({'detail': exc.detail}, status_code=exc.status_code)
             origin = request.headers.get('origin')
-            if origin and origin.rstrip('/') != config.app_url:
+            if origin and not config.allows_origin(origin):
                 return JSONResponse({'detail': 'Origem não autorizada.'}, status_code=403)
             if int(request.headers.get('content-length', '0') or '0') > 20000:
                 return JSONResponse({'detail': 'Solicitação muito grande.'}, status_code=413)
@@ -313,8 +314,13 @@ def create_app(settings=None, database=None):
         _, db = environment()
         if user_id == user['id']:
             raise HTTPException(409, 'Você não pode revogar o próprio acesso.')
+        target = await asyncio.to_thread(db.user, user_id)
+        if target and target['is_admin']:
+            raise HTTPException(409, 'Administradores não podem ser bloqueados por esta área.')
         await asyncio.to_thread(db.revoke, user_id)
         return {'ok': True}
+
+    install_admin(app, environment, current_user, administrator)
 
     public = ROOT / 'public'
     if public.is_dir() and not os.getenv('VERCEL'):

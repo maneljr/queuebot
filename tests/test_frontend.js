@@ -29,7 +29,7 @@ function loginPage() {
   const context = vm.createContext({
     document,
     Option: class {constructor(text,value) {this.text=text; this.value=value;}},
-    setTimeout, clearTimeout,
+    setTimeout, clearTimeout, URLSearchParams, location:{search:'',pathname:'/'}, history:{replaceState() {}},
   });
   const source = fs.readFileSync(path.join(__dirname, '../public/assets/app.js'), 'utf8');
   vm.runInContext(source.replace('void boot();', ''), context);
@@ -257,4 +257,30 @@ test('withdrawing contact clears the stored preference without waiting for Teleg
   assert.equal(page.node('contactMarketing').checked,false);
   assert.match(page.node('notice').textContent,/Autorização cancelada/);
   assert.equal(page.run('current.contact_preferences.phone_available'),false);
+});
+
+
+test('administration link is visible only for administrator accounts', () => {
+  const page=loginPage();
+  page.run(`current=${JSON.stringify(memberState('disconnected'))}; renderState();`);
+  assert.equal(page.node('adminLink').hidden,true);
+  page.run('current.user.is_admin=true; renderState();');
+  assert.equal(page.node('adminLink').hidden,false);
+  page.run('showAccess();');
+  assert.equal(page.node('adminLink').hidden,true);
+});
+
+test('connection recovery hides preparation and explains that previous sends are not rearmed', () => {
+  const page=loginPage();
+  page.run(`current=${JSON.stringify(memberState('reconnecting'))}; current.telegram.error='A conexão caiu. Tentando reconectar (1/3).'; renderState();`);
+  assert.equal(page.node('prepare').hidden,true);
+  assert.equal(page.node('connectionNotice').hidden,false);
+  assert.match(page.node('connectionNotice').textContent,/Tentando reconectar/);
+  assert.match(page.node('loginStatus').textContent,/não será retomado/);
+  page.run("current.telegram={status:'connected',name:'Teste',notice:'Conexão restabelecida. O preparo anterior não foi retomado.'}; renderState();");
+  assert.equal(page.node('prepare').hidden,false);
+  assert.match(page.node('connectionNotice').textContent,/não foi retomado/);
+  page.run("current.telegram={status:'disconnected',error:'Use Retomar conexão.'}; renderState();");
+  assert.equal(page.node('prepare').hidden,true);
+  assert.match(page.node('connectionNotice').textContent,/Retomar conexão/);
 });

@@ -18,4 +18,6 @@ jobs:
         with:
           node-version: '24'
       - run: node --check public/assets/app.js
+      - run: node --check public/assets/admin.js
       - run: node --test tests/test_frontend.js
+      - run: node --test tests/test_admin_frontend.js

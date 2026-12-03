@@ -58,6 +58,26 @@ class ApiTests(unittest.TestCase):
         foreign = {**self.headers, 'Origin': 'https://outro.example'}
         self.assertEqual(self.client.post('/api/access', json={'code':self.admin_code}, headers=foreign).status_code, 403)
 
+    def test_development_loopback_alias_is_allowed_on_same_port_only(self):
+        headers = {**self.headers, 'Origin': 'http://127.0.0.1:8000'}
+        self.assertEqual(self.client.post('/api/access', json={'code':self.admin_code}, headers=headers).status_code, 200)
+        for origin in ('http://127.0.0.1:8001', 'http://localhost:9000',
+                       'http://localhost.evil:8000', 'http://127.0.0.1:bad',
+                       'http://evil@localhost:8000', 'https://localhost:8000'):
+            with self.subTest(origin=origin):
+                response = self.client.post('/api/access', json={'code':self.admin_code},
+                    headers={**self.headers, 'Origin':origin})
+                self.assertEqual(response.status_code,403)
+
+    def test_production_never_accepts_development_origin_aliases(self):
+        from dataclasses import replace
+        production = replace(self.settings, production=True, app_url='https://queuebot.com.br')
+        self.assertTrue(production.allows_origin('https://queuebot.com.br'))
+        for origin in ('http://localhost:8000', 'http://127.0.0.1:8000', 'https://evil.example'):
+            self.assertFalse(production.allows_origin(origin))
+        # Even a misconfigured production URL must not enable alias matching.
+        self.assertFalse(replace(self.settings, production=True).allows_origin('http://127.0.0.1:8000'))
+
     def test_invites_and_commands_are_isolated_per_user(self):
         self.login()
         invitation = self.client.post('/api/invites', json={'name':'Ana'}, headers=self.headers)

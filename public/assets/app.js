@@ -124,6 +124,7 @@ function showAccess() {
   $('accessView').hidden = false;
   $('memberView').hidden = true;
   $('logout').hidden = true;
+  $('adminLink').hidden = true;
   $('serviceBadge').hidden = true;
   moveConnectionTo('loginMount');
   $('connectView').hidden = false;
@@ -232,6 +233,11 @@ async function sync() {
     if (version !== authVersion) return;
     if (contactSnapshotVersion !== contactVersion && current?.user.id === state.user.id) state.contact_preferences = current.contact_preferences;
     current = state;
+    if (new URLSearchParams(location.search).get('next') === 'painel') {
+      history.replaceState(null, '', location.pathname);
+      if (current.user.is_admin) {location.replace('/painel'); return;}
+      notify('Sua conta não tem acesso à administração.');
+    }
     $('signupContactChoice').hidden = true;
     moveConnectionTo('memberLoginMount');
     $('connectTitle').textContent = 'Conecte seu Telegram';
@@ -307,9 +313,14 @@ function renderContactPreferences() {
 
 function renderState() {
   if (!current) return;
+  $('adminLink').hidden = !current.user.is_admin;
   const online = current.worker_online;
   const telegram = current.telegram;
   const connected = telegram.status === 'connected';
+  const connectionMessage = telegram.notice || (['reconnecting', 'disconnected'].includes(telegram.status) ? telegram.error : '') || '';
+  $('connectionNotice').textContent = connectionMessage;
+  $('connectionNotice').hidden = !connectionMessage;
+  $('connectionNotice').classList.toggle('success', connected);
   const latest = current.rounds[0];
   const active = Boolean(latest && activeStatuses.has(latest.status));
   const customer = current.customer;
@@ -331,7 +342,7 @@ function renderState() {
   $('disconnect').hidden = !connected;
   $('accountName').hidden = !connected;
   $('accountName').textContent = connected ? 'Telegram · ' + (telegram.name || 'Conectado') : '';
-  $('inviteSection').hidden = !current.user.is_admin;
+  $('inviteSection').hidden = true;  // Management now lives in the protected /painel area.
   $('reconnect').hidden = !current.has_session || connected;
   $('showQr').disabled = busy || !online;
   $('showPhone').disabled = busy || !online;
@@ -339,7 +350,10 @@ function renderState() {
   $('refreshQr').hidden = telegram.status !== 'qr_expired';
   $('loginStatus').textContent = '';
   if (!connected) {
-    if (manualPhone) loginPanels('phoneForm');
+    if (telegram.status === 'reconnecting') {
+      loginPanels('loginIdle');
+      $('loginStatus').textContent = 'Reconectando ao Telegram. O preparo anterior não será retomado.';
+    } else if (manualPhone) loginPanels('phoneForm');
     else if (telegram.status === 'qr_ready') {
       loginPanels('qrArea');
       if (typeof telegram.qr_image === 'string' && telegram.qr_image.startsWith('data:image/png;base64,')) {
