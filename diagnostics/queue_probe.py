@@ -5,6 +5,8 @@ from copy import copy
 from datetime import datetime, timezone
 import json
 import os
+import platform
+import telethon
 from pathlib import Path
 import re
 import secrets
@@ -16,6 +18,8 @@ from telethon import TelegramClient, functions, types
 
 from cloud.runner import RoundRunner
 from core import text_allowed
+from .send_trace import SendTrace
+from .crypto_benchmark import crypto_backend
 from local_config import cloud_config_path, private_home
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +76,7 @@ class ProbeRunner(RoundRunner):
         self.open_dispatch_ns = None
 
     async def handle(self, update):
+        dispatch_ns = time.perf_counter_ns()
         if (self.ready.is_set() and not self.done.is_set()
                 and isinstance(update, types.UpdateChatDefaultBannedRights)
                 and isinstance(update.peer, types.PeerChannel)
@@ -81,7 +86,7 @@ class ProbeRunner(RoundRunner):
             snapshot = copy(self.state.channel)
             snapshot.default_banned_rights = update.default_banned_rights
             if not self.gate.claimed and self.gate.previous is False and text_allowed(snapshot):
-                self.open_dispatch_ns = time.perf_counter_ns()
+                self.open_dispatch_ns = dispatch_ns
         await super().handle(update)
 
 
@@ -94,7 +99,8 @@ def ranks(messages, baseline_id, sent_ids):
 
 def row_result(label, dc, runner, open_before, open_ack, rank):
     trace = runner.open_dispatch_ns
-    return dict(participant=label, dc_id=dc, status=runner.status,
+    trace_metrics = runner.enqueue_trace.metrics(trace) if getattr(runner, 'enqueue_trace', None) else {}
+    return dict(participant=label, dc_id=dc, status=runner.status, **trace_metrics,
         message_id=(runner.terminal or {}).get('message_id'), position=rank,
         open_request_to_dispatch_ms=(trace-open_before)/1e6 if trace and open_before is not None else None,
         dispatch_minus_open_ack_ms=(trace-open_ack)/1e6 if trace and open_ack else None,
@@ -128,7 +134,9 @@ async def experiment(args):
     output_dir.mkdir(parents=True, exist_ok=True)
     report_file = output_dir / ('queue-probe-' + secrets.token_hex(8) + '.json')
     clients, runners, monitor = [], [], None
-    report = dict(version=1, started_at=datetime.now(timezone.utc).isoformat(),
+    report = dict(version=2,
+        runtime={'python':platform.python_version(),'telethon':telethon.__version__,
+                 'crypto_backend':crypto_backend()}, started_at=datetime.now(timezone.utc).isoformat(),
         group_id=args.group, send=args.send, location=args.location,
         process_clock='perf_counter_ns (one process)',
         result=None, participants=[], history_complete=False,
@@ -136,6 +144,7 @@ async def experiment(args):
             opening='A aplicacao ocorre dentro da janela request/ack do comando; instante exato indisponivel.',
             position='Ordem das mensagens comuns apos o ultimo ID anterior ao comando de abertura.',
             ack='Resposta da RPC; nao e horario exato de entrada da mensagem no grupo.',
+            enqueue='Entrada/retorno do sender Telethon, antes/depois de serializar e enfileirar. Nao marca escrita no socket.',
             server_dates='Datas do Telegram tem precisao de segundos; nao usar para latencia subsegundo.'))
     before = ack = None
     history = []
@@ -172,6 +181,8 @@ async def experiment(args):
             store = MemoryStore()
             runner = ProbeRunner(client, store, label, await client.get_input_entity(channel),
                 channel.id, me.id, f'Queuebot teste {run_tag} {label}', args.send, args.timeout)
+            runner.enqueue_trace = SendTrace(client, runner.request)
+            runner.enqueue_trace.install()
             runners.append((label,runner))
             dcs[label] = client.session.dc_id
         await asyncio.gather(*(r.start() for _,r in runners))
@@ -224,6 +235,8 @@ async def experiment(args):
             positions.get(label) if report['history_complete'] else None) for label,r in runners]
         report['loop_lag_ms'] = dict(samples=len(samples),maximum=max(samples,default=None),
             median=statistics.median(samples) if samples else None)
+        for _, runner in runners:
+            runner.enqueue_trace.restore()
         # Disconnect keeps the dedicated diagnostic sessions; never log out real accounts.
         await asyncio.gather(*(client.disconnect() for client in clients), return_exceptions=True)
         report_file.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')

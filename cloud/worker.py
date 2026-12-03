@@ -13,6 +13,7 @@ from telethon import TelegramClient, errors, types, utils
 from telethon.sessions import StringSession
 
 from core import text_allowed
+from .crypto_backend import crypto_backend
 from .database import Database
 from .runner import RoundRunner
 from .settings import Settings
@@ -496,6 +497,7 @@ class Worker:
         await asyncio.to_thread(self.db.initialize)
         await asyncio.to_thread(self.db.bootstrap, self.settings.bootstrap_code)
         await asyncio.to_thread(self.db.recover)
+        print(f'Criptografia Telegram: {crypto_backend()}', flush=True)
         print('Queuebot worker iniciado. Rodadas interrompidas nao serao rearmadas.', flush=True)
         next_pulse, next_maintenance = 0, 0
         try:

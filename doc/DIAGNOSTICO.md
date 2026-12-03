@@ -112,3 +112,6 @@ unica execucao para escolher hospedagem ou linguagem.
 Esta ferramenta esta pronta para a bateria; a execucao real exige autenticar as
 sessoes dedicadas e escolher um grupo de teste. Nao ha envio automatico para os
 usuarios cadastrados ou consultas de historico de seus grupos privados.
+
+Para consolidar os relatorios, observar o custo de enfileiramento e comparar
+criptografia offline, siga [ANALISE_LATENCIA.md](ANALISE_LATENCIA.md).
