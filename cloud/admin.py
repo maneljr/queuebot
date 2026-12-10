@@ -11,7 +11,7 @@ from sqlalchemy import (DateTime, Float, String, and_, case, cast, delete, func,
                         insert, or_, select, update)
 
 from .database import (ACTIVE, accounts, admin_audit, commands, contact_preferences,
-    credit_events, credit_reservations, customers, heartbeat, login_attempts, rounds, tokens, users)
+    credit_events, credit_reservations, customers, heartbeat, login_attempts, rounds, round_schedules, tokens, users)
 
 TZ = ZoneInfo('America/Sao_Paulo')
 
@@ -229,7 +229,7 @@ class AdminService:
         return {'customer':dict(row),'credits':[dict(x) for x in credits],'rounds':[dict(x) for x in history]}
 
     def round_list(self, bins, q='', status='all', mode='all', page=1,size=20):
-        join=rounds.join(users,rounds.c.user_id==users.c.id).outerjoin(credit_reservations,rounds.c.id==credit_reservations.c.round_id)
+        join=rounds.join(users,rounds.c.user_id==users.c.id).outerjoin(credit_reservations,rounds.c.id==credit_reservations.c.round_id).outerjoin(round_schedules, rounds.c.id==round_schedules.c.round_id)
         conditions=[users.c.is_admin.is_(False)]
         # Review queue is global: do not hide older unresolved credits behind a date range.
         if status=='review': conditions.append(credit_reservations.c.status=='review')
@@ -239,7 +239,7 @@ class AdminService:
         if mode!='all': conditions.append(rounds.c.send.is_(mode=='real'))
         if q: conditions.append(or_(users.c.name.icontains(q,autoescape=True),rounds.c.group_name.icontains(q,autoescape=True),rounds.c.user_id.icontains(q,autoescape=True)))
         fields=[rounds.c.id,rounds.c.user_id,users.c.name,rounds.c.group_name,rounds.c.created_at,rounds.c.event_at,
-            rounds.c.status,rounds.c.send,rounds.c.event_to_send_ms,rounds.c.send_to_ack_ms,credit_reservations.c.status.label('credit_status')]
+            rounds.c.status,rounds.c.send,rounds.c.event_to_send_ms,rounds.c.send_to_ack_ms,credit_reservations.c.status.label('credit_status'),round_schedules.c.scheduled_for,round_schedules.c.attempt_count,round_schedules.c.refusal_count]
         with self.db.engine.connect() as c:
             total=c.scalar(select(func.count()).select_from(join).where(*conditions))
             rows=c.execute(select(*fields).select_from(join).where(*conditions).order_by(rounds.c.created_at.desc(),rounds.c.id)
@@ -247,9 +247,9 @@ class AdminService:
         return {'items':[dict(x) for x in rows],'total':total,'page':page,'size':size}
 
     def round_detail(self, round_id):
-        join=rounds.join(users,rounds.c.user_id==users.c.id).outerjoin(credit_reservations,rounds.c.id==credit_reservations.c.round_id)
+        join=rounds.join(users,rounds.c.user_id==users.c.id).outerjoin(credit_reservations,rounds.c.id==credit_reservations.c.round_id).outerjoin(round_schedules, rounds.c.id==round_schedules.c.round_id)
         with self.db.engine.connect() as c:
-            row=c.execute(select(rounds,users.c.name,credit_reservations.c.status.label('credit_status')).select_from(join).where(rounds.c.id==round_id)).mappings().first()
+            row=c.execute(select(rounds,users.c.name,credit_reservations.c.status.label('credit_status'),round_schedules.c.scheduled_for,round_schedules.c.attempt_count,round_schedules.c.refusal_count,round_schedules.c.error_type).select_from(join).where(rounds.c.id==round_id)).mappings().first()
         if not row: raise ValueError('Participação não encontrada.')
         return dict(row)
 

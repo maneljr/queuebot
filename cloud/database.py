@@ -99,7 +99,18 @@ admin_audit = Table('qb_admin_audit', metadata,
     Column('target_id', String(36), ForeignKey('qb_users.id'), nullable=False),
     Column('action', String(32), nullable=False), Column('reference', String(160), unique=True, nullable=False),
     Column('details', Text, nullable=False), Column('created_at', Float, nullable=False))
-ACTIVE = ('reserved', 'waiting_open', 'waiting_block')
+round_schedules = Table('qb_round_schedules', metadata,
+    Column('round_id', String(36), ForeignKey('qb_rounds.id'), primary_key=True),
+    Column('scheduled_for', Float, nullable=False),
+    Column('attempt_count', Integer, nullable=False, server_default='0'),
+    Column('refusal_count', Integer, nullable=False, server_default='0'),
+    Column('error_type', String(64)))
+telegram_holds = Table('qb_telegram_holds', metadata,
+    Column('telegram_id', BigInteger, primary_key=True),
+    Column('until_at', Float, nullable=False),
+    Column('manual_review', Boolean, nullable=False, server_default=text('false')),
+    Column('error_type', String(64), nullable=False))
+ACTIVE = ('reserved', 'waiting_open', 'waiting_block', 'waiting_schedule')
 
 
 def digest(value):
@@ -510,7 +521,7 @@ class Database:
                 credits_available=customers.c.credits_available + amount))
             self._credit_event(c, user_id, 'grant', amount, 0, reference)
 
-    def reserve_round(self, user_id, group_id, group_name, message, send, seconds):
+    def reserve_round(self, user_id, group_id, group_name, message, send, seconds, *, scheduled_for=None):
         round_id = str(uuid.uuid4())
         with self.engine.begin() as c:
             customer = c.execute(update(customers).where(customers.c.user_id == user_id).values(
@@ -535,6 +546,8 @@ class Database:
             c.execute(insert(rounds).values(id=round_id, user_id=user_id, group_id=group_id,
                 group_name=group_name, message=message, send=send, status='reserved',
                 created_at=time.time(), expires_at=time.time() + seconds))
+            if scheduled_for is not None:
+                c.execute(insert(round_schedules).values(round_id=round_id, scheduled_for=scheduled_for))
             if charge:
                 c.execute(insert(credit_reservations).values(round_id=round_id, user_id=user_id, status='reserved'))
                 self._credit_event(c, user_id, 'reserve', -1, 1, 'reserve:' + round_id, round_id)
@@ -568,8 +581,33 @@ class Database:
 
     def history(self, user_id):
         with self.engine.connect() as c:
-            return [dict(row) for row in c.execute(select(rounds).where(rounds.c.user_id == user_id)
-                .order_by(rounds.c.created_at.desc()).limit(20)).mappings()]
+            return [dict(row) for row in c.execute(select(rounds, round_schedules.c.scheduled_for,
+                round_schedules.c.attempt_count, round_schedules.c.refusal_count,
+                round_schedules.c.error_type).select_from(rounds.outerjoin(round_schedules))
+                .where(rounds.c.user_id == user_id).order_by(rounds.c.created_at.desc()).limit(20)).mappings()]
+
+    def save_schedule_result(self, round_id, result):
+        with self.engine.begin() as c:
+            c.execute(update(round_schedules).where(round_schedules.c.round_id == round_id).values(
+                attempt_count=result.get('attempt_count', 0), refusal_count=result.get('refusal_count', 0),
+                error_type=result.get('error_type')))
+
+    def check_telegram_hold(self, telegram_id):
+        with self.engine.connect() as c:
+            hold = c.execute(select(telegram_holds).where(telegram_holds.c.telegram_id == telegram_id)).mappings().first()
+        if hold and (hold['manual_review'] or hold['until_at'] > time.time()):
+            raise ValueError('O Telegram pediu uma pausa nesta conta. Aguarde o prazo informado ou solicite uma revisão se não houver prazo.')
+
+    def save_telegram_hold(self, telegram_id, error_type, seconds=None):
+        # One worker owns Telegram. Durably keep the longest pause, including across restarts.
+        with self.engine.begin() as c:
+            previous = c.execute(select(telegram_holds).where(telegram_holds.c.telegram_id == telegram_id)).mappings().first()
+            values = dict(until_at=max(time.time() + (seconds or 0) + 2, previous['until_at'] if previous else 0),
+                manual_review=seconds is None or bool(previous and previous['manual_review']), error_type=error_type)
+            if previous:
+                c.execute(update(telegram_holds).where(telegram_holds.c.telegram_id == telegram_id).values(**values))
+            else:
+                c.execute(insert(telegram_holds).values(telegram_id=telegram_id, **values))
 
     def pulse(self):
         with self.engine.begin() as c:

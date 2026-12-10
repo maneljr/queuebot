@@ -6,7 +6,7 @@
     "telegram": {
       "root": ".",
       "entrypoint": "Dockerfile.worker",
-      "instances": { "iad1": 1 },
+      "instances": { "iad1": 0 },
       "resources": { "requests": { "memory": "1Gi" } },
       "terminationGracePeriodSeconds": 90
     }

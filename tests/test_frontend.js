@@ -284,3 +284,36 @@ test('connection recovery hides preparation and explains that previous sends are
   assert.equal(page.node('prepare').hidden,true);
   assert.match(page.node('connectionNotice').textContent,/Retomar conexão/);
 });
+
+
+test('scheduled time is Brasilia and survives repeated polling with focus intact', () => {
+  const page = loginPage();
+  page.run(`current = ${JSON.stringify(memberState('connected'))}; groups = [{id:-100123,can_arm:true}];`);
+  page.node('deliveryMode').value = 'scheduled';
+  page.node('scheduledFor').value = '2026-12-09T20:00:00';
+  page.node('scheduledFor').focus();
+  for (let i = 0; i < 4; i++) page.run('renderState()');
+  assert.equal(page.document.activeElement, page.node('scheduledFor'));
+  assert.equal(page.node('scheduledFor').value, '2026-12-09T20:00:00');
+  assert.equal(page.node('scheduleFields').hidden, false);
+  assert.equal(page.node('eventFields').hidden, true);
+  assert.equal(page.node('scheduledFor').required, true);
+  assert.equal(page.run('scheduleValue()'), Date.parse('2026-12-09T23:00:00Z') / 1000);
+  assert.match(page.node('scheduleWindow').textContent, /19:59:50/);
+  assert.match(page.node('scheduleWindow').textContent, /20:02:00/);
+  page.node('deliveryMode').value = 'event';
+  page.node('deliveryMode').handlers.change();
+  assert.equal(page.node('scheduledFor').required, false);
+  assert.equal(page.node('scheduleFields').hidden, true);
+});
+
+test('active server schedule locks preparation and can be cancelled', () => {
+  const page = loginPage();
+  page.run(`current = ${JSON.stringify(memberState('connected'))}; groups = [{id:-100123,can_arm:true}];
+    current.rounds = [{status:'waiting_schedule', send:true, scheduled_for:1796857200, expires_at:1796857320, group_name:'Controlled test',message:'Test'}];
+    renderHistory = () => {}; renderState();`);
+  assert.equal(page.node('armButton').disabled, true);
+  assert.equal(page.node('stopButton').hidden, false);
+  assert.equal(page.node('roundStatus').textContent, 'Horário agendado');
+  assert.match(page.node('expires').textContent, /Brasília/);
+});

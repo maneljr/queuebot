@@ -1,0 +1,28 @@
+{
+  "controller": "controle",
+  "participant": "participante-1",
+  "group_id": -1000000000001,
+  "seed": 20261208,
+  "warmup_blocks": 2,
+  "measured_blocks": 10,
+  "interval_ms": 2000,
+  "max_polls": 5,
+  "deadline_ms": 10000,
+  "api_timeout_ms": 15000,
+  "event_capacity": 256,
+  "delay_min_ms": 500,
+  "delay_max_ms": 2500,
+  "cooldown_seconds": 15,
+  "max_total_calls": 1000,
+  "cleanup_call_reserve": 8,
+  "flood_margin_seconds": 2,
+  "network": "not-informed",
+  "vpn_proxy": "not-informed",
+  "observation_grace_ms": 0,
+  "transport": "full",
+  "strategies": [
+    "reactive",
+    "active_limited",
+    "hybrid"
+  ]
+}

@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const labels = {overview:'Visão geral',customers:'Clientes',rounds:'Participações',review:'Conferência',credits:'Créditos',audit:'Auditoria'};
-const statuses={reserved:'Preparando',waiting_open:'Aguardando abertura',waiting_block:'Aguardando bloqueio',confirmed:'Enviado',simulated:'Simulação concluída',expired:'Tempo encerrado',cancelled:'Cancelado',disconnected:'Conexão perdida',interrupted:'Interrompido',uncertain:'Resultado incerto',failed:'Falha'};
+const statuses={waiting_schedule:'Horário agendado',rate_limited:'Pausa do Telegram',reserved:'Preparando',waiting_open:'Aguardando abertura',waiting_block:'Aguardando bloqueio',confirmed:'Enviado',simulated:'Simulação concluída',expired:'Tempo encerrado',cancelled:'Cancelado',disconnected:'Conexão perdida',interrupted:'Interrompido',uncertain:'Resultado incerto',failed:'Falha'};
 const kinds={grant:'Recarga manual',welcome:'Boas-vindas',reserve:'Reserva',consumed:'Consumido',released:'Devolvido',review:'Em conferência'};
 const creditStates={reserved:'Reservado',review:'Conferir reserva',consumed:'Consumido',released:'Devolvido'};
 const state={view:'overview',start:'',end:'',page:1,size:20,total:0,q:'',status:'all',extra:'all',order:'newest',newOnly:false};
@@ -108,7 +108,7 @@ function renderRows(items){
     }else if(view==='rounds'||view==='review'){
       const result=el('td');result.append(tag(statuses[item.status]||item.status,item.status));if(item.credit_status)result.append(el('small',creditStates[item.credit_status]||item.credit_status));
       const buttons=[actionButton('Detalhes','round',item.id)];if(item.credit_status==='review')buttons.push(actionButton('Conferir reserva','resolve',item.id));
-      row.append(cell(item.name,item.group_name),cell(dateTime(item.created_at),item.send?'Envio real':'Simulação'),result,cell(ms(item.event_to_send_ms),'Confirmação: '+ms(item.send_to_ack_ms)),tableActions(...buttons));
+      row.append(cell(item.name,item.group_name),cell(dateTime(item.created_at),item.send?'Envio real':'Simulação'),result,cell(item.scheduled_for ? (item.attempt_count || 0) + ' tentativa(s)' : ms(item.event_to_send_ms),'Confirmação: '+ms(item.send_to_ack_ms)),tableActions(...buttons));
     }else if(view==='credits'){
       const signed=n=>(n>0?'+':'')+number(n);row.append(cell(item.name,item.user_id),cell(kinds[item.kind]||item.kind),cell(signed(item.available_delta)+' disponíveis',signed(item.reserved_delta)+' reservados'),cell(item.reference),cell(dateTime(item.created_at)));
     }else{

@@ -50,12 +50,19 @@ def credentials(config):
     return api_id, api_hash
 
 
-def client_for(name, config, *, login=False):
+def client_for(name, config, *, login=False, transport="full"):
     path = session_path(name)
     if not login and not path.is_file():
         raise ValueError(f'Primeiro autentique a sessao de teste {name} com o comando login.')
     api_id, api_hash = credentials(config)
-    return TelegramClient(str(path), api_id, api_hash, request_retries=0,
+    # Login must follow Telegram DC migration before retrying auth.SendCode.
+    # Measured calls keep retries disabled; these are separate client instances.
+    connections = {'full': telethon.network.connection.ConnectionTcpFull,
+                   'abridged': telethon.network.connection.ConnectionTcpAbridged}
+    if transport not in connections:
+        raise ValueError('Transporte de teste desconhecido.')
+    return TelegramClient(str(path), api_id, api_hash, connection=connections[transport],
+        request_retries=2 if login else 0,
         connection_retries=0, auto_reconnect=False, flood_sleep_threshold=0,
         sequential_updates=True, raise_last_call_error=True,
         device_model='Queuebot diagnostico', app_version='1.0')

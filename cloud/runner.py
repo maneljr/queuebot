@@ -7,11 +7,13 @@ from telethon import events, functions, types, utils
 
 from core import Gate, text_allowed, utc_now
 from permissions import PermissionState
+from .telegram_hold import ProtectedTelegramClient, WAIT_ERRORS
 
 
 class RoundRunner:
-    def __init__(self, client, db, round_id, peer, group_id, self_id, message, send, seconds):
-        self.client, self.db, self.id, self.peer = client, db, round_id, peer
+    def __init__(self, client, db, round_id, peer, group_id, self_id, message, send, seconds, *, protect=False):
+        self.client = ProtectedTelegramClient(client, db, self_id) if protect else client
+        self.db, self.id, self.peer = db, round_id, peer
         self.group_id, self.self_id = group_id, self_id
         self.send, self.seconds = send, seconds
         self.request = functions.messages.SendMessageRequest(
@@ -34,6 +36,8 @@ class RoundRunner:
     async def save_terminal(self):
         if self.terminal and not self.saved:
             try:
+                if isinstance(self.client, ProtectedTelegramClient):
+                    await self.client.save_hold()
                 await asyncio.to_thread(self.db.update_round, self.id, **self.terminal)
                 self.saved = True
             except Exception:
@@ -107,6 +111,8 @@ class RoundRunner:
                     elif isinstance(item, (types.UpdateNewMessage, types.UpdateNewChannelMessage)):
                         message_id = item.message.id
                 await self.finish('confirmed', message_id=message_id, **metrics)
+            except WAIT_ERRORS as exc:
+                await self.finish('rate_limited', error='O Telegram pediu uma pausa. Nenhum reenvio automático será feito. ' + type(exc).__name__, **metrics)
             except Exception as exc:
                 # Falha de rede pode ocorrer depois de o servidor aceitar a mensagem.
                 await self.finish('uncertain', error='Não foi possível confirmar o resultado. '
@@ -146,6 +152,9 @@ class RoundRunner:
         except asyncio.CancelledError:
             await self.finish('interrupted', error='Execução interrompida. Confira o histórico antes de preparar novamente.')
             raise
+        except WAIT_ERRORS:
+            self.initial_error = 'O Telegram pediu uma pausa. Aguarde antes de preparar outro envio.'
+            await self.finish('rate_limited', error=self.initial_error)
         except Exception:
             self.initial_error = 'Não foi possível preparar este grupo. Confirme a conexão e use uma conta participante, sem administração.'
             await self.finish('failed', error=self.initial_error)

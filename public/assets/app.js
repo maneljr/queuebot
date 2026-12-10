@@ -15,8 +15,8 @@ let signupChoiceSaving = false;
 let contactOwner = null;
 let contactDirty = false;
 let contactVersion = 0;
-const activeStatuses = new Set(['reserved', 'waiting_open', 'waiting_block']);
-const statusNames = {reserved:'Preparando',waiting_open:'Aguardando abertura',waiting_block:'Aguardando novo bloqueio',confirmed:'Enviado',simulated:'Simulação concluída',expired:'Janela encerrada',cancelled:'Cancelado',disconnected:'Conexão perdida',interrupted:'Interrompido',uncertain:'Confira o histórico',failed:'Não preparado'};
+const activeStatuses = new Set(['reserved', 'waiting_open', 'waiting_block', 'waiting_schedule']);
+const statusNames = {waiting_schedule:'Horário agendado',rate_limited:'Pausa solicitada pelo Telegram',reserved:'Preparando',waiting_open:'Aguardando abertura',waiting_block:'Aguardando novo bloqueio',confirmed:'Enviado',simulated:'Simulação concluída',expired:'Janela encerrada',cancelled:'Cancelado',disconnected:'Conexão perdida',interrupted:'Interrompido',uncertain:'Confira o histórico',failed:'Não preparado'};
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function notify(message, success = false) {
@@ -405,7 +405,33 @@ function renderPrepareAvailability(active) {
   $('armButton').querySelector('span').textContent = active ? 'Envio preparado' : noCredits ? 'Créditos insuficientes' : simulation ? 'Preparar simulação' : 'Preparar envio';
 }
 
+function brasiliaTime(epoch) {
+  return new Date(epoch * 1000).toLocaleString('pt-BR', {timeZone:'America/Sao_Paulo', day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+}
+
+function scheduleValue() {
+  const value = $('scheduledFor').value;
+  // The input is labelled Brasilia. Never interpret it as the computer's own time zone.
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value)) return null;
+  return Date.parse(value + '-03:00') / 1000;
+}
+
+function renderScheduleFields() {
+  const scheduled = $('deliveryMode').value === 'scheduled';
+  $('scheduleFields').hidden = !scheduled;
+  $('eventFields').hidden = scheduled;
+  $('scheduledFor').required = scheduled;
+  const target = scheduleValue();
+  $('scheduleWindow').textContent = scheduled && Number.isFinite(target) && target !== null
+    ? 'Janela: ' + brasiliaTime(target - 10) + ' até ' + brasiliaTime(target + 120) + ' (Brasília). Até 10.000 tentativas, sem intervalo adicional. Uma participação custa 1 crédito; simular é gratuito.'
+    : 'Informe a data e o horário de Brasília. Na simulação, apenas conferimos o grupo no horário; nenhuma mensagem é enviada.';
+}
+
 function renderRound(round, active) {
+  renderScheduleFields();
+  $('roundFootnote').textContent = round?.scheduled_for || $('deliveryMode').value === 'scheduled'
+    ? 'O agendamento roda no servidor. Para na primeira confirmação, no fim da janela ou se houver uma pausa do Telegram. Não é retomado após uma desconexão.'
+    : 'Se o grupo estiver aberto ao preparar, o envio aguardará um novo bloqueio e uma nova liberação.';
   $('prepareForm').querySelectorAll('input,textarea,select').forEach((input) => {input.disabled = busy || active;});
   renderPrepareAvailability(active);
   $('refreshGroups').disabled = busy || active;
@@ -423,6 +449,8 @@ function renderRound(round, active) {
   }
   $('roundStatus').textContent = statusNames[round.status] || 'Confira o estado do envio';
   const explanations = {
+    waiting_schedule:round.send ? 'O servidor está aguardando a janela agendada. As tentativas serão sequenciais; o primeiro envio aceito encerra o preparo.' : 'O servidor vai conferir o grupo no horário combinado, sem enviar mensagens.',
+    rate_limited:'O Telegram pediu uma pausa. Este preparo terminou e nenhuma tentativa adicional será feita.',
     reserved:'O preparo está sendo confirmado. Aguarde antes de liberar o grupo.',
     waiting_open:'O grupo está bloqueado. Assim que liberar texto para sua conta, a mensagem será enviada uma única vez.',
     waiting_block:'O grupo está aberto. O envio aguardará um bloqueio e uma nova liberação para disparar.',
@@ -434,9 +462,9 @@ function renderRound(round, active) {
     interrupted:'O serviço reiniciou. Este preparo não será retomado. Confira o histórico do grupo antes de preparar outro.',
     uncertain:'Não conseguimos confirmar o resultado. Confira as mensagens no grupo antes de preparar outro envio.',
     failed:'Não foi possível preparar. Confira o grupo e a conexão e tente novamente.'};
-  $('roundExplanation').textContent = round.error || explanations[round.status] || '';
+  $('roundExplanation').textContent = round.error || (round.scheduled_for && round.status === 'simulated' ? 'O grupo foi conferido no horário combinado. Nenhuma mensagem foi enviada.' : explanations[round.status]) || '';
   if (active) {
-    $('expires').textContent = 'Aguardando até ' + new Date(round.expires_at * 1000).toLocaleTimeString('pt-BR', {hour:'2-digit',minute:'2-digit'}) + ' · ' + round.group_name;
+    $('expires').textContent = round.scheduled_for ? 'Abertura: ' + brasiliaTime(round.scheduled_for) + ' · fim das tentativas: ' + brasiliaTime(round.expires_at) + ' (Brasília) · ' + round.group_name : 'Aguardando até ' + new Date(round.expires_at * 1000).toLocaleTimeString('pt-BR', {hour:'2-digit',minute:'2-digit'}) + ' · ' + round.group_name;
     $('messagePreview').textContent = round.message;
   } else updatePreview();
 
@@ -466,6 +494,11 @@ function renderHistory() {
     status.className = 'status-tag ' + round.status;
     status.textContent = (round.send ? '' : 'Simulação · ') + (statusNames[round.status] || round.status);
     result.append(status);
+    if (round.scheduled_for) {
+      const detail = document.createElement('small');
+      detail.textContent = 'Agendado: ' + brasiliaTime(round.scheduled_for) + ' (Brasília) · ' + (round.attempt_count || 0) + ' tentativa(s) · ' + (round.refusal_count || 0) + ' recusa(s) por grupo fechado';
+      result.append(detail);
+    }
     const latency = document.createElement('td');
     latency.textContent = round.event_to_send_ms == null ? '—' : new Intl.NumberFormat('pt-BR', {maximumFractionDigits:2}).format(round.event_to_send_ms) + ' ms';
     if (round.error) {
@@ -631,13 +664,23 @@ $('reconnect').addEventListener('click', () => action(async () => {await command
 $('refreshGroups').addEventListener('click', () => action(loadGroups));
 $('refreshHistory').addEventListener('click', () => action(sync));
 $('message').addEventListener('input', updatePreview);
+$('deliveryMode').addEventListener('change', renderScheduleFields);
+$('scheduledFor').addEventListener('input', renderScheduleFields);
 $('prepareForm').addEventListener('submit', (event) => {
   event.preventDefault();
   void action(async () => {
     const groupId = Number($('group').value);
     if (!groups.some((group) => group.id === groupId && group.can_arm)) throw new Error('Escolha um grupo disponível na lista.');
     const simulation = $('simulate').checked;
-    await command('arm', {group_id:groupId, message:$('message').value, seconds:Number($('duration').value), send:!simulation});
+    const mode = $('deliveryMode').value === 'scheduled' ? 'scheduled' : 'event';
+    const scheduledFor = mode === 'scheduled' ? $('scheduledFor').value : null;
+    if (mode === 'scheduled') {
+      const target = scheduleValue();
+      const now = Date.now() / 1000;
+      if (target === null || !Number.isFinite(target) || target <= now || target > now + 86400) throw new Error('Escolha uma abertura futura, nas próximas 24 horas (Brasília).');
+      if (!simulation && !confirm('Preparar tentativas de ' + brasiliaTime(target - 10) + ' até ' + brasiliaTime(target + 120) + ' (Brasília)?\nSe o grupo já estiver aberto, o envio poderá acontecer antes do horário. O preparo custa 1 crédito quando confirmado.')) return;
+    }
+    await command('arm', {group_id:groupId, message:$('message').value, seconds:Number($('duration').value), send:!simulation, mode, scheduled_for:scheduledFor});
     notify(simulation ? 'Simulação preparada. Nenhuma mensagem será enviada.' : 'Envio preparado. Você pode fechar esta página; o serviço continuará aguardando.', true);
   });
 });

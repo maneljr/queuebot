@@ -16,6 +16,8 @@ from core import text_allowed
 from .crypto_backend import crypto_backend
 from .database import Database
 from .runner import RoundRunner
+from .scheduled_runner import ScheduledRoundRunner
+from .send_schedule import schedule_plan
 from .settings import Settings
 
 
@@ -320,6 +322,8 @@ class Account:
                                        'reason': 'Sua conta administra este grupo.' if admin else ''})
                 return {'groups': sorted(result, key=lambda group: group['name'].casefold())}
             if kind == 'arm':
+                target = schedule_plan(payload.get('mode', 'event'), payload.get('scheduled_for'))
+                await asyncio.to_thread(self.db.check_telegram_hold, self.me.id)
                 if self.runner:
                     if not self.runner.terminal:
                         raise ValueError('Você já tem um envio preparado. Cancele antes de preparar outro.')
@@ -338,9 +342,12 @@ class Account:
                     raise ValueError('Use uma conta participante, sem administração neste grupo.') from None
                 peer = await self.client.get_input_entity(entity)
                 round_id = await asyncio.to_thread(self.db.reserve_round, self.user_id,
-                    payload['group_id'], entity.title, payload['message'], payload['send'], payload['seconds'])
-                self.runner = RoundRunner(self.client, self.db, round_id, peer, entity.id, self.me.id,
-                                          payload['message'], payload['send'], payload['seconds'])
+                    payload['group_id'], entity.title, payload['message'], payload['send'], payload['seconds'],
+                    scheduled_for=target.timestamp() if target else None)
+                runner_type = ScheduledRoundRunner if target else RoundRunner
+                self.runner = runner_type(self.client, self.db, round_id, peer, entity.id, self.me.id,
+                    payload['message'], payload['send'], payload['seconds'], protect=True,
+                    **({'scheduled_for': target} if target else {}))
                 await self.runner.start()
                 return {'round_id': round_id}
             raise ValueError('Ação não disponível.')

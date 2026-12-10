@@ -15,6 +15,7 @@ from .database import Database
 from .settings import ROOT, Settings
 from .contact import CONSENT_TEXT, CONSENT_VERSION
 from .admin_routes import install_admin
+from .send_schedule import schedule_plan
 
 COOKIE = 'queuebot_access'
 # Also enforce these when hosted outside Vercel.
@@ -65,7 +66,9 @@ class ArmIn(BaseModel):
     group_id: int = Field(lt=0)
     message: str = Field(min_length=1, max_length=4096)
     seconds: int = Field(default=3600, ge=60, le=21600)
-    send: bool = True
+    send: StrictBool = True
+    mode: Literal['event', 'scheduled'] = 'event'
+    scheduled_for: str | None = Field(default=None, max_length=64)
 
 
 def validate_command(command):
@@ -75,6 +78,11 @@ def validate_command(command):
             result = models[command.kind].model_validate(command.data).model_dump()
         except Exception:
             raise HTTPException(422, 'Revise os campos e tente novamente.') from None
+        if command.kind == 'arm':
+            try:
+                schedule_plan(result['mode'], result['scheduled_for'])
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
         if command.kind == 'arm' and not result['message'].strip():
             raise HTTPException(422, 'Digite a mensagem que será enviada.')
         return result

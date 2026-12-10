@@ -129,3 +129,24 @@ queue-probe-*.json
 # Configuracao real do Droplet fica fora do Git.
 runtime.env
 deploy.env
+
+# Configuracao e resultados privados do benchmark local.
+benchmark.local.json
+benchmark-results/
+
+# Exportacoes e perfis privados da investigacao de desempenho.
+rpc-probe-*/
+performance-study-*/
+study-*.json
+
+# Configuracao privada do pacote pessoal Windows.
+aplicativo.json
+Queuebot-Local-Windows*/
+
+# Relatórios privados de tentativas diretas.
+direct-send-*/
+
+# Perfis e retenções privadas de testes de frequência.
+rate-study-*/
+flood_holds.json
+send_holds.json
