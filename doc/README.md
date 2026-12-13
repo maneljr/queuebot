@@ -1,48 +1,29 @@
 # Queuebot
 
-Painel privado para preparar uma mensagem da sua conta Telegram e enviá-la uma
-única vez quando o grupo liberar o envio. Seus amigos entram por convite, conectam
-o Telegram e escolhem o grupo pelo nome. Não precisam instalar Python ou copiar IDs.
+O Queuebot prepara uma mensagem de uma conta pessoal do Telegram para um supergrupo em que ela seja participante comum. Depois que o servidor confirmar o preparo, o navegador pode ser fechado.
 
-**Deploy no Droplet: [DROPLET.md](DROPLET.md), com Docker Compose, HTTPS e Supabase.**
-
-A configuração anterior da Vercel continua disponível: Vercel Functions + Daemon contínuo + PostgreSQL. As Functions atendem
-o painel; o Daemon mantém as conexões MTProto. Não é necessário manter o navegador
-ou o computador dos participantes ligado depois que o preparo for confirmado.
-
-## Publicar
-
-Para o Droplet, siga [DROPLET.md](DROPLET.md). Para a configuração anterior da Vercel, siga [DEPLOY.md](DEPLOY.md). Estão incluídos `vercel.json`, `Dockerfile.worker`,
-exemplo de variáveis, dependências fixadas, testes e workflow de CI do GitHub.
-Os Daemons são uma funcionalidade beta da Vercel e possuem quotas/cobrança de
-execução contínua. Confira a disponibilidade e os limites do seu plano antes de
-contar com o serviço em um horário importante.
+**Para entender o projeto**, consulte o [índice da wiki](wiki/index.md), as [decisões](wiki/decisoes.md) e as [evidências de desempenho](wiki/desempenho.md). As orientações para agentes ficam em [AGENTS.md](../AGENTS.md).
 
 ## Uso pelos participantes
 
-1. Abra o convite recebido. Ele é pessoal e funciona como sua chave de acesso.
-2. Clique em **Conectar por QR Code** ou **Usar meu telefone**.
-3. Confirme a conexão no Telegram e forneça a senha de duas etapas, se solicitada.
-4. Escolha o grupo, escreva a mensagem e selecione por quanto tempo aguardar.
-5. Clique em **Preparar envio** e espere a confirmação de que está aguardando.
+1. Acesse o painel e entre pelo QR Code ou telefone do Telegram. O [cadastro](CREDITS.md) dispensa convite. Se o Telegram pedir a senha de duas etapas, use a senha que você definiu no aplicativo.
+2. Confirme que a mesma conta está conectada, escolha o grupo e escreva a mensagem.
+3. Escolha **Assim que detectar a abertura** ou **Tentar no horário combinado**. No primeiro modo, um grupo já aberto precisa fechar e abrir novamente. No [agendamento](ENVIO_AGENDADO_SERVIDOR.md), confira a janela em Brasília. O envio pode ocorrer até 10 segundos antes do horário se o grupo já permitir mensagens.
+4. Para testar sem enviar ou gastar créditos, marque a simulação. Clique em **Preparar envio** e aguarde a confirmação do preparo. Confira o resultado no histórico.
 
-Se o grupo já estiver aberto, é necessário um novo bloqueio e uma nova liberação.
-Há também simulação sem envio e cancelamento. Somente supergrupos em que a conta
-é participante comum são elegíveis. O histórico mostra confirmação, expiração e
-resultados que exigem conferir o Telegram. Não existe promessa de primeiro lugar.
+Sair do painel preserva o preparo. **Cancelar envio preparado** encerra a espera. **Desconectar Telegram** encerra o preparo e tenta revogar a sessão. A [área de administração](ADMIN.md) exige permissão de administrador.
 
-O administrador encontra **Convidar pessoas** no painel. Cada convite é individual,
-pode ser revogado e não permite ver a conta nem o histórico dos demais usuários.
-Sair do painel não cancela um envio preparado; **Cancelar envio preparado** faz isso.
-**Desconectar Telegram** encerra o preparo e tenta revogar a sessão no Telegram.
+## Publicação e operação
+
+O [Droplet da DigitalOcean](DROPLET.md) atende o domínio e executa o worker. O Supabase armazena os dados. A [alternativa na Vercel](DEPLOY.md) mantém o worker desligado na configuração versionada. Só um worker deve controlar as sessões. Verifique os comandos e preparos ativos antes de reiniciá-lo.
 
 ## Como funciona
 
 ```mermaid
 flowchart LR
-  P[Painel na Vercel] --> A[API FastAPI]
+  P[Painel no Droplet] --> A[API FastAPI]
   A --> B[(PostgreSQL Supabase)]
-  B <--> W[Daemon Python + Telethon]
+  B <--> W[Worker Python + Telethon]
   W <--> T[Telegram]
 ```
 
@@ -74,8 +55,7 @@ Para desenvolvimento, copie o modelo para FORA do repositório, em
 `%LOCALAPPDATA%\Queuebot\cloud.env`, ou use variáveis de ambiente. Para testar sem
 Supabase, use uma URL SQLite cujo arquivo também fique fora do projeto, retire
 WORKER_DATABASE_URL, configure `APP_ENV=development` e
-`PUBLIC_APP_URL=http://localhost:8000`. Gere a chave e o convite
-com os comandos de DEPLOY.md. As credenciais Telegram são da aplicação; cada usuário
+`PUBLIC_APP_URL=http://localhost:8000`. Consulte [DEPLOY.md](DEPLOY.md) para gerar a chave e configurar o primeiro acesso administrativo. As credenciais Telegram são da aplicação; cada usuário
 autoriza sua própria sessão. A sessão do CLI não é reutilizada pelo painel.
 
 Em um terminal:
@@ -90,7 +70,7 @@ Em outro:
 .\.venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 
-Abra http://localhost:8000 e entre com BOOTSTRAP_INVITE_CODE. SQLite é somente para
+Abra http://localhost:8000. O código BOOTSTRAP_INVITE_CODE serve para o acesso administrativo inicial. SQLite é somente para
 desenvolvimento. Produção usa Supabase/PostgreSQL e um único Daemon.
 
 ## Verificar
@@ -107,7 +87,7 @@ reenvio e ausência de gravação no banco entre o evento e a chamada ao Telegra
 
 O CLI original continua disponível em `main.py`. Consulte [CLI.md](CLI.md).
 O CLI armazena configuração, sessão e métricas em `%LOCALAPPDATA%\Queuebot`, fora
-do repositório. Configuração da nuvem fica nas variáveis Secret da Vercel. Arquivos
+do repositório. No Droplet, a configuração privada fica fora do Git, em `/etc/queuebot`. Arquivos
 legados `data/`, `versions/`, `.env` e sessões continuam excluídos do Git/build.
 Consulte [SECRETS.md](SECRETS.md) para os nomes das variáveis e os caminhos locais.
 
@@ -119,11 +99,8 @@ Consulte [SECRETS.md](SECRETS.md) para os nomes das variáveis e os caminhos loc
   rearmadas automaticamente; resultados incertos exigem conferir o grupo.
 - Revogação é aplicada pelo controle do worker na próxima verificação; mensagem
   já enviada não é apagada. Perda de conexão não gera tentativas repetidas.
-- O polling do painel e da fila é para controle. O Telegram é acompanhado por
-  eventos, sem polling contínuo de permissões.
-- A localização inicial `iad1` é um ponto de partida, não uma região comprovadamente
-  mais rápida. Meça o caminho completo antes de trocar a hospedagem.
-- As métricas contam do recebimento do evento no handler, não da abertura no servidor.
+- O painel acompanha o estado pelo banco. O worker conectado reage ao evento ou executa a janela agendada conforme o modo escolhido.
+- A duração da chamada aceita inclui a resposta do Telegram. A posição real depende da fila e precisa ser observada à parte. Consulte o [protocolo de medição](wiki/experimento.md).
 
 Referências: [Vercel Daemons](https://vercel.com/docs/daemons),
 [FastAPI na Vercel](https://vercel.com/docs/frameworks/backend/fastapi),

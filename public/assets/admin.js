@@ -130,6 +130,38 @@ async function loadList(){
 }
 function facts(values){const dl=el('dl',null,'detail-facts');for(const [name,value] of values){const wrap=el('div');wrap.append(el('dt',name),el('dd',value??'—'));dl.append(wrap);}return dl;}
 function miniTable(headers,rows){const wrap=el('div',null,'table-scroll');const table=el('table');const thead=el('thead'),heading=el('tr');headers.forEach(x=>heading.append(el('th',x)));thead.append(heading);const tbody=el('tbody');for(const values of rows){const tr=el('tr');values.forEach(v=>tr.append(el('td',v)));tbody.append(tr);}table.append(thead,tbody);wrap.append(table);return wrap;}
+function renderAttempts(body, result) {
+  const data = result.telemetry;
+  if (!data?.attempts?.length) return;
+  const format = n => n == null ? '—' : n.toLocaleString('pt-BR',{maximumFractionDigits:4})+' ms';
+  const outcomes = {accepted:'Aceita',refused_closed:'Recusada',rate_limited:'Pausa',unknown:'Incerta',in_flight:'Sem resposta'};
+  body.append(el('h3','Tentativas agendadas'),
+    el('p','Tempos relativos ao horário combinado. Valores negativos indicam antecipação. A abertura real pode ter ocorrido em outro momento.','muted'),
+    facts([['Primeira tentativa',format(data.first_offset_ms)],['Início da chamada aceita',format(data.accepted_offset_ms)],
+           ['Atraso no início da janela',format(data.window_delay_ms)],['Envio até confirmação',format(result.send_to_ack_ms)]]));
+  const stats = [['Resposta de recusa',data.refusal],['Recusa até nova tentativa',data.gap]].filter(x=>x[1]);
+  if (stats.length) body.append(miniTable(['Etapa','Amostras','Mediana','P95','Máximo','Último'],
+    stats.map(([label,s])=>[label,s.count,format(s.median_ms),format(s.p95_ms),format(s.max_ms),format(s.last_ms)])));
+  const rows=data.attempts, table=el('div'), controls=el('div');
+  const back=el('button','Anteriores'), next=el('button','Próximas'), info=el('span');
+  let start=Math.floor((rows.length-1)/25)*25;
+  function show() {
+    const end=Math.min(rows.length,start+25);
+    table.replaceChildren(miniTable(['Nº','Desde a primeira','Duração','Pausa local','Resultado'],
+      rows.slice(start,end).map((r,i)=>[start+i+1,format(r.elapsed_ms),format(r.duration_ms),format(r.gap_ms),
+        (outcomes[r.outcome]||'Indefinida')+(r.error?' · '+r.error:'')])));
+    info.textContent=' '+(start+1)+'–'+end+' de '+rows.length+' ';
+    back.disabled=start===0;
+    next.disabled=end===rows.length;
+  }
+  back.type=next.type='button';
+  back.addEventListener('click',()=>{start=Math.max(0,start-25);show();});
+  next.addEventListener('click',()=>{start+=25;show();});
+  controls.append(back,info,next);
+  controls.hidden=rows.length<=25;
+  body.append(el('h3','Registro das tentativas'),table,controls);
+  show();
+}
 async function detail(kind,id){
   const version=++detailVersion;pending(1);
   try{const result=await api(kind==='customer'?'/customers/'+encodeURIComponent(id):'/rounds/'+encodeURIComponent(id));if(version!==detailVersion)return;
@@ -141,6 +173,7 @@ async function detail(kind,id){
       body.append(el('h3','Últimas participações'));body.append(result.rounds.length?miniTable(['Data','Grupo','Resultado'],result.rounds.map(x=>[dateTime(x.created_at),x.group_name,(x.send?'':'Simulação · ')+(statuses[x.status]||x.status)])):el('p','Este cliente ainda não preparou participações.','muted'));
     }else{
       body.append(facts([['Cliente',result.name],['ID da participação',result.id],['Grupo',result.group_name],['Preparado em',dateTime(result.created_at)],['Evento em',dateTime(result.event_at)],['Resultado',statuses[result.status]||result.status],['Crédito',creditStates[result.credit_status]||'Sem reserva'],['ID da mensagem',result.message_id],['Evento → envio',ms(result.event_to_send_ms)]]),el('h3','Mensagem preparada'),el('p',result.message,'detail-message'));
+      renderAttempts(body,result);
       if(result.error)body.append(el('p',result.error,'admin-explanation'));if(result.credit_status==='review')body.append(actionButton('Conferir e resolver reserva','resolve',result.id));
     }
     $('recordDetail').hidden=false;$('recordDetail').scrollIntoView({behavior:'smooth',block:'start'});

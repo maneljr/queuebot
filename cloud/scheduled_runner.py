@@ -1,5 +1,6 @@
 """Scheduled server lifecycle. The loop does no DB reads/writes between refusals."""
 import asyncio
+import logging
 
 from .runner import RoundRunner
 from .scheduled_engine import Schedule, ScheduledSender
@@ -21,7 +22,16 @@ class ScheduledRoundRunner(RoundRunner):
                 await asyncio.to_thread(self.db.save_schedule_result, self.id, self.result)
             except Exception:
                 return
+        was_saved = self.saved
         await super().save_terminal()
+        # Diagnostic storage is independent of confirmation, credits and Telegram retries.
+        if self.saved and not was_saved and self.result and self.result.get('attempts'):
+            try:
+                await asyncio.to_thread(self.db.save_attempt_metrics, self.id, self.result)
+            except Exception as exc:
+                logging.getLogger(__name__).warning('Telemetria indisponível (%s)', type(exc).__name__)
+            finally:
+                self.result['attempts'].clear()
 
     async def stop(self, status='cancelled'):
         self.stop_status = status

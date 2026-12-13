@@ -103,10 +103,49 @@ class ServerScheduledTests(unittest.IsolatedAsyncioTestCase):
         await runner.stop()
         self.assertEqual(self.db.history(self.user_id)[0]['status'], 'confirmed')
 
+    async def test_admin_trace_saved_only_after_credit_settlement(self):
+        from cloud.admin import AdminService
+        runner = self.runner(outcomes=[errors.ChatWriteForbiddenError(None), Obj(id=42)])
+        original = self.db.save_attempt_metrics
+        checkpoints = []
+        def record(key, result):
+            checkpoints.append((len(self.client.requests), self.db.history(self.user_id)[0]['status'],
+                                self.db.customer(self.user_id)['credits_reserved']))
+            original(key, result)
+            original(key, result)
+        with patch.object(self.db, 'save_attempt_metrics', side_effect=record):
+            row = await self.finish(runner)
+        self.assertEqual(checkpoints, [(2, 'confirmed', 0)])
+        self.assertNotIn('telemetry', row)
+        trace = AdminService(self.db).round_detail(runner.id)['telemetry']
+        self.assertEqual(trace['first_offset_ms'], -10000)
+        self.assertEqual(trace['accepted_offset_ms'], -9850)
+        self.assertEqual(trace['window_delay_ms'], 0)
+        self.assertEqual(trace['gap']['median_ms'], 0)
+        self.assertEqual(trace['refusal']['last_ms'], 150)
+        self.assertIsNone(trace['attempts'][0]['gap_ms'])
+        self.assertEqual(trace['attempts'][1]['outcome'], 'accepted')
+        self.assertNotIn('Test only', str(trace))
+
+    async def test_telemetry_failure_does_not_reopen_or_charge_again(self):
+        runner = self.runner(outcomes=[Obj(id=42)])
+        with patch.object(self.db, 'save_attempt_metrics', side_effect=OSError), self.assertLogs('cloud.scheduled_runner'):
+            row = await self.finish(runner)
+        await runner.save_terminal()
+        self.assertEqual(row['status'], 'confirmed')
+        self.assertEqual(len(self.client.requests), 1)
+        self.assertEqual(self.db.customer(self.user_id)['credits_available'], 14)
+
     async def test_unknown_result_never_retried_and_credit_kept_for_review(self):
         runner = self.runner(outcomes=[ConnectionResetError()])
         row = await self.finish(runner)
         self.assertEqual((row['status'], row['attempt_count']), ('uncertain', 1))
+        from cloud.admin import AdminService
+        trace = AdminService(self.db).round_detail(runner.id)['telemetry']
+        self.assertIsNone(trace['accepted_offset_ms'])
+        self.assertIsNone(trace['gap'])
+        self.assertIsNone(trace['refusal'])
+        self.assertEqual(trace['attempts'][0]['outcome'], 'unknown')
         self.assertEqual(self.db.customer(self.user_id)['credits_reserved'], 1)
         self.assertEqual(len(self.client.requests), 1)
 

@@ -74,3 +74,11 @@ são SVG locais; não há script de terceiros ou CDN para receber dados de clien
 
 A auditoria começa com esta versão. Recargas anteriores ou feitas diretamente no
 SQL Editor continuam no histórico de créditos, mas não ganham um autor retroativo.
+
+## Tempos das tentativas agendadas
+
+Em **Participações → Detalhes**, a seção de tentativas aparece para novos agendamentos com chamadas registradas. A última página abre primeiro. As páginas anteriores mostram até 25 tentativas por vez. A primeira tentativa e a chamada aceita usam o horário combinado como referência. Um valor negativo indica que a chamada começou antes dele.
+
+A duração mede do início da chamada local ao retorno observado. Pode incluir rede, execução no Telegram e processamento do cliente. Em limitação, pode incluir a persistência da pausa. A pausa local mede do retorno da recusa anterior ao início seguinte. O resumo mostra mediana, p95 por posto mais próximo, máximo e última amostra. Campos ausentes aparecem como travessão. A abertura real e a posição na loja continuam externas.
+
+O worker guarda as marcas em RAM e grava um único documento por rodada em `qb_attempt_metrics` após salvar o resultado e liquidar a reserva. O documento não contém mensagem, conta, grupo ou sessão. Uma falha nessa gravação gera aviso sem repetir envio ou cobrança. A série pode faltar em caso de interrupção. As rodadas antigas e simulações sem disparo não têm série. A [migração](../supabase/migrations/20261213000100_queuebot_attempt_metrics.sql) habilita RLS e revoga acesso público.

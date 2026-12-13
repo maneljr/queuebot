@@ -75,3 +75,18 @@ test('a failed or unknown response keeps the reference and form available for sa
   assert.equal(p.run('operation.kind'),'grant');
   assert.equal(p.node('operationError').hidden,false);
 });
+
+test('attempt details show the last page first, preserve zero and skip old records',()=>{
+  const p=page(), body=p.node('recordBody');
+  p.run("renderAttempts($('recordBody'),{})");
+  assert.equal(body.children.length,0);
+  p.run("renderAttempts($('recordBody'),{telemetry:{attempts:Array.from({length:26},(_,i)=>({elapsed_ms:i,gap_ms:i?0:null,duration_ms:1,outcome:i===25?'accepted':'refused_closed'}))}})");
+  const controls=body.children.at(-1);
+  assert.match(JSON.stringify(body),/Aceita/);
+  assert.match(JSON.stringify(body),/0 ms/);
+  controls.children[0].handlers.click();
+  assert.doesNotMatch(JSON.stringify(body),/Aceita/);
+  assert.equal(controls.children[0].disabled,true);
+  controls.children[2].handlers.click();
+  assert.match(JSON.stringify(body),/Aceita/);
+});

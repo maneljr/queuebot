@@ -112,6 +112,9 @@ class ScheduledSender:
             if status:
                 result['status']=status
                 return result
+            # One wall/monotonic pair for the whole window. No per-attempt I/O or aggregation.
+            anchor_ns = self.clock_ns()
+            anchor_time = self.now()
             result['status']='attempting'
             while result['attempt_count']<MAX_ATTEMPTS:
                 status=self.waiting_status()
@@ -162,4 +165,9 @@ class ScheduledSender:
             result.update(status='rate_limited',error_type=type(exc).__name__,flood_wait_seconds=getattr(exc,'seconds',None))
         except Exception as exc:
             result.update(status='failed_preflight',error_type=type(exc).__name__)
+        finally:
+            if result['attempts']:
+                elapsed = (result['attempts'][0]['request_ns'] - anchor_ns) / 1e6
+                result['first_offset_ms'] = round((anchor_time-self.plan.opens_at).total_seconds()*1000 + elapsed, 6)
+                result['window_delay_ms'] = round((anchor_time-self.plan.starts_at).total_seconds()*1000 + elapsed, 6)
         return result

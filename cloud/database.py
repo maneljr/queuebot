@@ -105,6 +105,9 @@ round_schedules = Table('qb_round_schedules', metadata,
     Column('attempt_count', Integer, nullable=False, server_default='0'),
     Column('refusal_count', Integer, nullable=False, server_default='0'),
     Column('error_type', String(64)))
+attempt_metrics = Table('qb_attempt_metrics', metadata,
+    Column('round_id', String(36), ForeignKey('qb_round_schedules.round_id', ondelete='CASCADE'), primary_key=True),
+    Column('trace', Text, nullable=False))
 telegram_holds = Table('qb_telegram_holds', metadata,
     Column('telegram_id', BigInteger, primary_key=True),
     Column('until_at', Float, nullable=False),
@@ -591,6 +594,19 @@ class Database:
             c.execute(update(round_schedules).where(round_schedules.c.round_id == round_id).values(
                 attempt_count=result.get('attempt_count', 0), refusal_count=result.get('refusal_count', 0),
                 error_type=result.get('error_type')))
+
+    def save_attempt_metrics(self, round_id, result):
+        from .attempt_metrics import summarize
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+        trace = summarize(result)
+        if trace is None:
+            return
+        create = pg_insert if self.engine.dialect.name == 'postgresql' else sqlite_insert
+        with self.engine.begin() as c:
+            c.execute(create(attempt_metrics).values(round_id=round_id,
+                trace=json.dumps(trace, separators=(',', ':'), allow_nan=False)
+            ).on_conflict_do_nothing(index_elements=['round_id']))
 
     def check_telegram_hold(self, telegram_id):
         with self.engine.connect() as c:
