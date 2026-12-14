@@ -15,3 +15,7 @@ Incluídos o relato de 47º lugar, o resumo sem identificadores da consulta de p
 ## [2026-12-13] implementação | Telemetria de tentativas
 
 Adicionada série por participação no [administrativo](../ADMIN.md), com medição do início da janela, recusas, pausas locais e confirmação. Testes offline cobrem falha de armazenamento, resposta incerta, liquidação antes da gravação e paginação. Os dados históricos não foram reconstruídos. A [comparação controlada](experimento.md) continua aberta.
+
+## [2026-12-13] interface | Tema claro e escuro
+
+O [controle de tema](../../public/assets/theme.js) na entrada, no painel e na administração segue o sistema até a primeira escolha. A preferência local é compartilhada entre as abas da mesma origem e aplicada antes da primeira pintura. A [paleta](../../public/assets/theme.css) mantém o QR legível e diferencia estados e séries dos gráficos. Não há gravação de tema no servidor.

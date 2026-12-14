@@ -7,8 +7,10 @@
   <meta name="description" content="Prepare uma mensagem e acompanhe a abertura do seu grupo no Telegram.">
   <title>Queuebot — Seu envio preparado</title>
   <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+  <script src="/assets/theme.js"></script>
   <link rel="stylesheet" href="/assets/style.css">
   <script src="/assets/app.js" defer></script>
+  <link rel="stylesheet" href="/assets/theme.css">
 </head>
 <body>
 <a class="skip" href="#main">Ir para o conteúdo</a>
@@ -23,7 +25,7 @@
     <div class="rail-bottom"><span class="rail-mark" aria-hidden="true"></span><p>Seu grupo. Sua mensagem.<br><span>Você decide quando preparar.</span></p></div>
   </aside>
   <main id="main">
-    <header class="topbar"><span id="pageLabel">Seu envio preparado</span><div class="top-actions"><span id="serviceBadge" class="service-badge" hidden><i></i><span>Verificando conexão</span></span><a id="adminLink" class="text-button" href="/painel" hidden>Administração</a><button id="logout" class="text-button" hidden>Sair do painel</button></div></header>
+    <header class="topbar"><span id="pageLabel">Seu envio preparado</span><div class="top-actions"><button class="theme-toggle" id="themeToggle" type="button" aria-label="Ativar modo escuro" title="Ativar modo escuro"><svg viewBox="0 0 24 24" aria-hidden="true" class="moon"><path d="M20.6 14A9 9 0 0 1 10 3.4 9 9 0 1 0 20.6 14Z"/></svg><svg viewBox="0 0 24 24" aria-hidden="true" class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button><span id="serviceBadge" class="service-badge" hidden><i></i><span>Verificando conexão</span></span><a id="adminLink" class="text-button" href="/painel" hidden>Administração</a><button id="logout" class="text-button" hidden>Sair do painel</button></div></header>
     <div id="notice" class="notice" role="alert" hidden></div>
 
     <section id="accessView" class="access-layout">
