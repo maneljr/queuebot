@@ -22,6 +22,11 @@ COOKIE = 'queuebot_access'
 SECURITY_HEADERS = {'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"}
 
 
+class RoundFeedbackIn(BaseModel):
+    position: int = Field(strict=True, ge=1, le=2147483647)
+    group_size: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
+
+
 class AccessIn(BaseModel):
     code: str = Field(min_length=20, max_length=256)
 
@@ -255,6 +260,17 @@ def create_app(settings=None, database=None):
         _, db = environment()
         await asyncio.to_thread(db.logout, request.cookies.get(COOKIE, ''))
         response.delete_cookie(COOKIE, path='/')
+        return {'ok': True}
+
+    @app.post('/api/rounds/{round_id}/feedback')
+    async def round_feedback(round_id: str, payload: RoundFeedbackIn, user=Depends(current_user)):
+        if payload.group_size is not None and payload.group_size < payload.position:
+            raise HTTPException(422, 'O total de pessoas deve ser pelo menos igual à posição.')
+        _, db = environment()
+        saved = await asyncio.to_thread(db.save_round_feedback, user['id'], round_id,
+                                        payload.position, payload.group_size)
+        if not saved:
+            raise HTTPException(404, 'Envio confirmado não encontrado.')
         return {'ok': True}
 
     @app.get('/api/state')

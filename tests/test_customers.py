@@ -10,6 +10,7 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update, func
 
+from cloud.admin import AdminService
 from cloud.api import create_app
 from cloud.database import (Database, accounts, customers, credit_events, credit_reservations,
                             login_attempts, tokens, users)
@@ -43,6 +44,33 @@ class CustomerTests(unittest.TestCase):
 
     def reserve(self, user_id, send=True):
         return self.db.reserve_round(user_id, -100123, 'Testes', 'Ana', send, 60)
+
+    def test_feedback_is_editable_and_restricted_to_own_confirmed_send(self):
+        owner, token = self.register()
+        _, other_token = self.register(78)
+        self.db.grant_credits(owner, 1, 'feedback-test')
+        rid = self.reserve(owner)
+        self.client.cookies.set('queuebot_access', token)
+
+        def report(position, group_size):
+            return self.client.post(f'/api/rounds/{rid}/feedback', headers=self.headers,
+                                    json={'position': position, 'group_size': group_size})
+
+        self.assertEqual(report(17, 200).status_code, 404)
+        self.db.update_round(rid, status='confirmed')
+        self.assertIsNone(self.db.history(owner)[0]['position'])
+        self.assertEqual(report(17, 10).status_code, 422)
+        self.assertEqual(report(1.5, 200).status_code, 422)
+        self.assertEqual(report(17, 200).status_code, 200)
+        self.client.cookies.set('queuebot_access', other_token)
+        self.assertEqual(report(1, 200).status_code, 404)
+        self.client.cookies.set('queuebot_access', token)
+        self.assertEqual(report(18, None).status_code, 200)
+        row = self.db.history(owner)[0]
+        self.assertEqual(row['position'], 18)
+        self.assertIsNone(row['group_size'])
+        self.assertEqual(AdminService(self.db).round_detail(rid)['feedback'],
+                         {'position': 18, 'group_size': None})
 
     def test_first_login_stores_customer_only_after_telegram_confirmation(self):
         r = self.client.post('/api/login/start', json={'kind':'qr'}, headers=self.headers)

@@ -19,3 +19,11 @@ Adicionada série por participação no [administrativo](../ADMIN.md), com medi�
 ## [2026-12-13] interface | Tema claro e escuro
 
 O [controle de tema](../../public/assets/theme.js) na entrada, no painel e na administração segue o sistema até a primeira escolha. A preferência local é compartilhada entre as abas da mesma origem e aplicada antes da primeira pintura. A [paleta](../../public/assets/theme.css) mantém o QR legível e diferencia estados e séries dos gráficos. Não há gravação de tema no servidor.
+
+## [2026-12-16] interface | Posição e pessoas no grupo
+
+O titular pode informar a posição e, se souber, o tamanho do grupo após um envio real confirmado. O painel administrativo mostra o relato nos detalhes da participação junto da telemetria. O relato manual permite coletar a posição da fila organizada pela loja. Ao comparar resultados, considere a cobertura e a precisão dos relatos.
+
+## [2026-12-16] interface | Aviso após envio confirmado
+
+O painel abre o formulário de posição quando encontra o envio real mais recente confirmado e sem posição. A abertura automática é lembrada por cliente no navegador. A pessoa pode fechar sem responder e voltar pelo histórico. O aviso também aparece quando a pessoa retorna ao painel depois da confirmação, desde que ainda não tenha sido exibido naquele navegador.

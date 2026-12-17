@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import (DateTime, Float, String, and_, case, cast, delete, func,
                         insert, or_, select, update)
 
-from .database import (ACTIVE, accounts, admin_audit, commands, contact_preferences,
+from .database import (ACTIVE, accounts, round_feedback, admin_audit, commands, contact_preferences,
     credit_events, credit_reservations, customers, heartbeat, login_attempts, rounds, round_schedules, attempt_metrics, tokens, users)
 
 TZ = ZoneInfo('America/Sao_Paulo')
@@ -252,8 +252,10 @@ class AdminService:
             row=c.execute(select(rounds,users.c.name,credit_reservations.c.status.label('credit_status'),round_schedules.c.scheduled_for,round_schedules.c.attempt_count,round_schedules.c.refusal_count,round_schedules.c.error_type).select_from(join).where(rounds.c.id==round_id)).mappings().first()
             trace = c.scalar(select(attempt_metrics.c.trace).where(
                 attempt_metrics.c.round_id == round_id)) if row and row['attempt_count'] else None
+            feedback = c.execute(select(round_feedback.c.position, round_feedback.c.group_size)
+                .where(round_feedback.c.round_id == round_id)).mappings().first() if row else None
         if not row: raise ValueError('Participação não encontrada.')
-        return dict(row, telemetry=json.loads(trace) if trace else None)
+        return dict(row, feedback=dict(feedback) if feedback else None, telemetry=json.loads(trace) if trace else None)
 
     def ledger(self,bins,q='',kind='all',page=1,size=20):
         join=credit_events.join(users,credit_events.c.user_id==users.c.id)

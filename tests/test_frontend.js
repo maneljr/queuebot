@@ -7,6 +7,7 @@ const vm = require('node:vm');
 
 function loginPage() {
   const nodes = new Map();
+  const storage = new Map();
   const document = {activeElement:null, getElementById: node, querySelectorAll: () => [],
     createDocumentFragment: () => ({append() {}})};
   function node(id) {
@@ -15,6 +16,8 @@ function loginPage() {
       classList: {toggle() {}},
       addEventListener(event, fn) {this.handlers[event] = fn;},
       focus() {document.activeElement = this;},
+      showModal() {this.open = true; this.opens = (this.opens || 0) + 1;},
+      close() {this.open = false;},
       setSelectionRange(start,end) {this.selectionStart = start; this.selectionEnd = end;},
       append(child) {child.parentElement = this; child.moves++; document.activeElement = null;},
       replaceChildren(...items) {this.options = items; this.replacements++;},
@@ -28,6 +31,7 @@ function loginPage() {
   }
   const context = vm.createContext({
     document,
+    localStorage:{getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)},
     Option: class {constructor(text,value) {this.text=text; this.value=value;}},
     setTimeout, clearTimeout, URLSearchParams, location:{search:'',pathname:'/'}, history:{replaceState() {}},
   });
@@ -316,4 +320,43 @@ test('active server schedule locks preparation and can be cancelled', () => {
   assert.equal(page.node('stopButton').hidden, false);
   assert.equal(page.node('roundStatus').textContent, 'Horário agendado');
   assert.match(page.node('expires').textContent, /Brasília/);
+});
+
+test('confirmed real send prompts once and stays editable after dismissal', () => {
+  const page = loginPage();
+  page.run(`current = {user:{id:'customer'}, rounds:[
+    {id:'round',send:true,status:'waiting_schedule',position:null,group_name:'Testes'}
+  ]}; maybePromptRoundFeedback();`);
+  const dialog = page.node('roundFeedback');
+  assert.equal(dialog.open, undefined);
+  page.run("current.rounds[0].status = 'confirmed'; maybePromptRoundFeedback();");
+  assert.equal(dialog.open, true);
+  assert.equal(page.node('feedbackTitle').textContent, 'Mensagem enviada!');
+  assert.equal(page.node('feedbackCancel').textContent, 'Fechar sem responder');
+  page.node('feedbackPosition').value = 31;
+  page.run("maybePromptRoundFeedback();");
+  assert.equal(page.node('feedbackPosition').value, 31);
+  page.node('feedbackCancel').handlers.click();
+  page.run("promptedFeedback.clear(); maybePromptRoundFeedback();");
+  assert.equal(dialog.open, false);
+  assert.equal(dialog.opens, 1);
+  page.node('latestFeedback').handlers.click();
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.opens, 2);
+});
+
+test('automatic feedback waits for a visible page and skips simulated and reported sends', () => {
+  const page = loginPage();
+  page.run(`current = {user:{id:'customer'}, rounds:[
+    {id:'simulation',send:false,status:'simulated',group_name:'Testes'},
+    {id:'reported',send:true,status:'confirmed',position:3,group_name:'Testes'}
+  ]}; maybePromptRoundFeedback();`);
+  const dialog = page.node('roundFeedback');
+  assert.equal(dialog.open, undefined);
+  page.document.hidden = true;
+  page.run("current.rounds[1].position = null; maybePromptRoundFeedback();");
+  assert.equal(dialog.open, undefined);
+  page.document.hidden = false;
+  page.run("maybePromptRoundFeedback();");
+  assert.equal(dialog.open, true);
 });

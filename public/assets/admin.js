@@ -173,6 +173,10 @@ async function detail(kind,id){
       body.append(el('h3','Últimas participações'));body.append(result.rounds.length?miniTable(['Data','Grupo','Resultado'],result.rounds.map(x=>[dateTime(x.created_at),x.group_name,(x.send?'':'Simulação · ')+(statuses[x.status]||x.status)])):el('p','Este cliente ainda não preparou participações.','muted'));
     }else{
       body.append(facts([['Cliente',result.name],['ID da participação',result.id],['Grupo',result.group_name],['Preparado em',dateTime(result.created_at)],['Evento em',dateTime(result.event_at)],['Resultado',statuses[result.status]||result.status],['Crédito',creditStates[result.credit_status]||'Sem reserva'],['ID da mensagem',result.message_id],['Evento → envio',ms(result.event_to_send_ms)]]),el('h3','Mensagem preparada'),el('p',result.message,'detail-message'));
+      if (result.feedback) {
+        body.append(facts([['Posição informada',number(result.feedback.position)],
+          ['Pessoas no grupo (informado)',result.feedback.group_size == null ? '—' : number(result.feedback.group_size)]]));
+      }
       renderAttempts(body,result);
       if(result.error)body.append(el('p',result.error,'admin-explanation'));if(result.credit_status==='review')body.append(actionButton('Conferir e resolver reserva','resolve',result.id));
     }

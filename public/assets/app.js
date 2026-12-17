@@ -121,6 +121,7 @@ async function loadSignupOffer() {
 }
 
 function showAccess() {
+  if ($('roundFeedback').open) $('roundFeedback').close();
   $('accessView').hidden = false;
   $('memberView').hidden = true;
   $('logout').hidden = true;
@@ -248,6 +249,7 @@ async function sync() {
     $('logout').hidden = false;
     $('serviceBadge').hidden = false;
     renderState();
+    maybePromptRoundFeedback();
     const connected = current.telegram.status === 'connected';
     if (connected && !wasConnected && !loadingGroups) {
       wasConnected = true;
@@ -441,6 +443,7 @@ function renderRound(round, active) {
   panel.classList.toggle('active', active);
   panel.classList.toggle('confirmed', Boolean(round && round.status === 'confirmed'));
   $('expires').hidden = !active;
+  $('latestFeedback').hidden = !(round?.send && round.status === 'confirmed' && round.position == null);
   if (!round) {
     $('roundStatus').textContent = 'Tudo pronto para começar';
     $('roundExplanation').textContent = 'Escolha o grupo e prepare uma mensagem. Depois de confirmar o preparo, você pode fechar esta página.';
@@ -477,6 +480,85 @@ function updatePreview() {
   if (!active) $('messagePreview').textContent = value || 'Sua mensagem aparecerá aqui.';
 }
 
+let feedbackRound = null;
+let feedbackSaving = false;
+const promptedFeedback = new Map();
+
+function maybePromptRoundFeedback() {
+  if (document.hidden || busy || feedbackSaving || $('roundFeedback').open) return;
+  const round = current?.rounds.find(item => item.send);
+  if (!round || round.status !== 'confirmed' || round.position != null) return;
+
+  const userId = current.user.id;
+  const key = 'queuebot:feedback-prompt:' + userId;
+  if (promptedFeedback.get(userId) === round.id) return;
+  try {
+    if (localStorage.getItem(key) === round.id) return;
+  } catch { /* The in-memory record still prevents repeat prompts. */ }
+
+  openRoundFeedback(round, true);
+  promptedFeedback.set(userId, round.id);
+  try { localStorage.setItem(key, round.id); } catch { /* Storage may be unavailable. */ }
+}
+
+$('latestFeedback').addEventListener('click', () => {
+  const round = current?.rounds[0];
+  if (round?.send && round.status === 'confirmed') openRoundFeedback(round);
+});
+
+function openRoundFeedback(round, confirmedNow = false) {
+  if ($('roundFeedback').open || feedbackSaving) return;
+  feedbackRound = round.id;
+  $('feedbackTitle').textContent = confirmedNow ? 'Mensagem enviada!' : 'Como foi sua participação?';
+  $('feedbackCancel').textContent = round.position == null ? 'Fechar sem responder' : 'Cancelar';
+  $('feedbackGroup').textContent = round.group_name + (round.scheduled_for ? ' · ' + brasiliaTime(round.scheduled_for) : '');
+  $('feedbackPosition').value = round.position ?? '';
+  $('feedbackGroupSize').value = round.group_size ?? '';
+  $('feedbackError').hidden = true;
+  $('roundFeedback').showModal();
+  $('feedbackTitle').focus();
+}
+
+$('feedbackCancel').addEventListener('click', () => $('roundFeedback').close());
+$('roundFeedback').addEventListener('cancel', event => {
+  if (feedbackSaving) event.preventDefault();
+});
+$('feedbackForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (feedbackSaving) return;
+  const id = feedbackRound;
+  const version = authVersion;
+  const position = $('feedbackPosition').valueAsNumber;
+  const groupSize = $('feedbackGroupSize').valueAsNumber;
+  const errorBox = $('feedbackError');
+  errorBox.hidden = true;
+  feedbackSaving = true;
+  $('feedbackSave').disabled = $('feedbackCancel').disabled = true;
+  try {
+    await api('/rounds/' + encodeURIComponent(id) + '/feedback', {
+      method:'POST', data:{position, group_size:Number.isNaN(groupSize) ? null : groupSize}
+    });
+    if (version !== authVersion) return;
+    const round = current?.rounds.find(item => item.id === id);
+    if (round) {
+      round.position = position;
+      round.group_size = Number.isNaN(groupSize) ? null : groupSize;
+      $('latestFeedback').hidden = true;
+      renderHistory();
+    }
+    $('roundFeedback').close();
+    $('historyBody').querySelector('[data-feedback-id="' + CSS.escape(id) + '"]')?.focus();
+    notify('Resultado salvo.', true);
+  } catch (error) {
+    if (version !== authVersion) return;
+    errorBox.textContent = error.message;
+    errorBox.hidden = false;
+  } finally {
+    feedbackSaving = false;
+    $('feedbackSave').disabled = $('feedbackCancel').disabled = false;
+  }
+});
+
 function renderHistory() {
   const rows = current.rounds;
   $('historyEmpty').hidden = rows.length > 0;
@@ -505,6 +587,15 @@ function renderHistory() {
       const note = document.createElement('small');
       note.textContent = round.error;
       result.append(note);
+    }
+    if (round.send && round.status === 'confirmed') {
+      const report = document.createElement('button');
+      report.type = 'button';
+      report.className = 'text-button round-feedback-button';
+      report.dataset.feedbackId = round.id;
+      report.textContent = round.position == null ? 'Informar posição na fila' : 'Editar posição (' + round.position + 'º)';
+      report.addEventListener('click', () => openRoundFeedback(round));
+      result.append(report);
     }
     tr.append(group, result, latency);
     fragment.append(tr);

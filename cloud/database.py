@@ -41,6 +41,11 @@ rounds = Table('qb_rounds', metadata,
     Column('check_ms', Float), Column('event_to_send_ms', Float),
     Column('send_to_ack_ms', Float), Column('message_id', BigInteger),
     Column('permission_source', String(32)), Column('error', Text))
+round_feedback = Table('qb_round_feedback', metadata,
+    Column('round_id', String(36), ForeignKey('qb_rounds.id', ondelete='CASCADE'), primary_key=True),
+    Column('position', Integer, nullable=False),
+    Column('group_size', Integer),
+    CheckConstraint('position > 0 AND (group_size IS NULL OR group_size >= position)'))
 heartbeat = Table('qb_worker', metadata,
     Column('id', Integer, primary_key=True), Column('seen_at', Float, nullable=False))
 limits = Table('qb_rate_limits', metadata,
@@ -582,11 +587,26 @@ class Database:
             if changed.rowcount and 'status' in values:
                 self._settle_credit(c, round_id, values['status'])
 
+    def save_round_feedback(self, user_id, round_id, position, group_size):
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+        create = pg_insert if self.engine.dialect.name == 'postgresql' else sqlite_insert
+        with self.engine.begin() as c:
+            eligible = c.scalar(select(rounds.c.id).where(rounds.c.id == round_id,
+                rounds.c.user_id == user_id, rounds.c.send.is_(True), rounds.c.status == 'confirmed'))
+            if not eligible:
+                return False
+            values = {'position': position, 'group_size': group_size}
+            c.execute(create(round_feedback).values(round_id=round_id, **values)
+                .on_conflict_do_update(index_elements=['round_id'], set_=values))
+            return True
+
     def history(self, user_id):
         with self.engine.connect() as c:
             return [dict(row) for row in c.execute(select(rounds, round_schedules.c.scheduled_for,
                 round_schedules.c.attempt_count, round_schedules.c.refusal_count,
-                round_schedules.c.error_type).select_from(rounds.outerjoin(round_schedules))
+                round_schedules.c.error_type, round_feedback.c.position, round_feedback.c.group_size)
+                .select_from(rounds.outerjoin(round_schedules).outerjoin(round_feedback))
                 .where(rounds.c.user_id == user_id).order_by(rounds.c.created_at.desc()).limit(20)).mappings()]
 
     def save_schedule_result(self, round_id, result):
